@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using Microsoft.Win32;
 using ViperV380.Core.Abstractions;
 using ViperV380.Core.Diagnostics;
+using ViperV380.Core.Localization;
 using ViperV380.Core.Persistence;
 using ViperV380.Core.Protocols;
 using ViperV380.Hardware.Audio;
@@ -117,18 +118,18 @@ public sealed partial class WindowsSystemIntegration : ISystemIntegrationPort
 
             if (key is null)
             {
-                return new HardwareOperationResult(false, "Unable to open HKCU Run registry key.");
+                return new HardwareOperationResult(false, AppStrings.T("SysStartupOpenErr"));
             }
 
             if (enabled)
             {
                 if (string.IsNullOrWhiteSpace(executablePath))
                 {
-                    return new HardwareOperationResult(false, "Executable path is empty.");
+                    return new HardwareOperationResult(false, AppStrings.T("SysStartupEmptyPath"));
                 }
 
                 key.SetValue(StartupValueName, BuildStartupRunCommand(executablePath), RegistryValueKind.String);
-                return new HardwareOperationResult(true, "Silent tray startup enabled for Windows login.");
+                return new HardwareOperationResult(true, AppStrings.T("SysStartupEnabled"));
             }
 
             if (key.GetValue(StartupValueName) is not null)
@@ -136,11 +137,13 @@ public sealed partial class WindowsSystemIntegration : ISystemIntegrationPort
                 key.DeleteValue(StartupValueName, throwOnMissingValue: false);
             }
 
-            return new HardwareOperationResult(true, "Windows startup entry removed.");
+            return new HardwareOperationResult(true, AppStrings.T("SysStartupRemoved"));
         }
         catch (Exception ex)
         {
-            return new HardwareOperationResult(false, $"Startup configuration failed: {ex.Message}");
+            return new HardwareOperationResult(false, AppStrings.IsEnglish
+                ? $"Startup configuration failed: {ex.Message}"
+                : $"No se pudo configurar el inicio con Windows: {ex.Message}");
         }
     }
 
@@ -151,7 +154,7 @@ public sealed partial class WindowsSystemIntegration : ISystemIntegrationPort
         string shortcutPath = GetLegacyPatriotShortcutPath();
         if (!File.Exists(shortcutPath))
         {
-            return new HardwareOperationResult(true, "Legacy Patriot Viper V380 startup shortcut is already disabled.");
+            return new HardwareOperationResult(true, AppStrings.T("SysLegacyAlreadyOff"));
         }
 
         try
@@ -160,11 +163,15 @@ public sealed partial class WindowsSystemIntegration : ISystemIntegrationPort
             Directory.CreateDirectory(archiveDir);
             string destination = Path.Combine(archiveDir, LegacyPatriotShortcutName);
             File.Move(shortcutPath, destination, overwrite: true);
-            return new HardwareOperationResult(true, $"Moved legacy Patriot shortcut to {destination}.");
+            return new HardwareOperationResult(true, AppStrings.IsEnglish
+                ? $"Moved legacy Patriot shortcut to {destination}."
+                : $"Acceso directo antiguo de Patriot movido a {destination}.");
         }
         catch (Exception ex)
         {
-            return new HardwareOperationResult(false, $"Could not move legacy Patriot shortcut: {ex.Message}");
+            return new HardwareOperationResult(false, AppStrings.IsEnglish
+                ? $"Could not move legacy Patriot shortcut: {ex.Message}"
+                : $"No se pudo mover el acceso directo antiguo de Patriot: {ex.Message}");
         }
     }
 
@@ -189,7 +196,7 @@ public sealed partial class WindowsSystemIntegration : ISystemIntegrationPort
         string? activeCaptureGuid = restore ? null : ResolveCaptureEndpointGuid(null);
         if (!restore && activeCaptureGuid is null)
         {
-            return new HardwareOperationResult(false, "Active Viper V380 Capture endpoint not found.");
+            return new HardwareOperationResult(false, AppStrings.T("SysNoActiveCapture"));
         }
 
         try
@@ -206,30 +213,30 @@ public sealed partial class WindowsSystemIntegration : ISystemIntegrationPort
             using var process = Process.Start(psi);
             if (process is null)
             {
-                return new HardwareOperationResult(false, "Failed to launch elevated repair process.");
+                return new HardwareOperationResult(false, AppStrings.T("SysUacLaunchErr"));
             }
 
             process.WaitForExit(15_000);
             if (!process.HasExited)
             {
-                return new HardwareOperationResult(false, "Elevated repair helper timed out.");
+                return new HardwareOperationResult(false, AppStrings.T("SysRepairTimeout"));
             }
 
             return process.ExitCode == 0
-                ? new HardwareOperationResult(
-                    true,
-                    restore
-                        ? "Original Capture APO processing modes restored. Replug headset or restart Windows Audio service."
-                        : "Capture APO VoIP modes (COMMUNICATIONS/SPEECH/MEDIA) enabled! Replug headset or restart Windows Audio service so Discord/Zoom/OBS apply Magic Voice and ENC.")
-                : new HardwareOperationResult(false, $"Elevated helper exited with code {process.ExitCode}.");
+                ? new HardwareOperationResult(true, AppStrings.T(restore ? "SysRestoreDone" : "SysRepairDone"))
+                : new HardwareOperationResult(false, AppStrings.IsEnglish
+                    ? $"Elevated helper exited with code {process.ExitCode}."
+                    : $"El asistente elevado finalizó con código {process.ExitCode}.");
         }
         catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
         {
-            return new HardwareOperationResult(false, "UAC elevation was canceled by user.");
+            return new HardwareOperationResult(false, AppStrings.T("SysUacCanceled"));
         }
         catch (Exception ex)
         {
-            return new HardwareOperationResult(false, $"Elevation failed: {ex.Message}");
+            return new HardwareOperationResult(false, AppStrings.IsEnglish
+                ? $"Elevation failed: {ex.Message}"
+                : $"No se pudo elevar el proceso: {ex.Message}");
         }
     }
 
@@ -248,26 +255,30 @@ public sealed partial class WindowsSystemIntegration : ISystemIntegrationPort
             using var process = Process.Start(psi);
             if (process is null)
             {
-                return new HardwareOperationResult(false, "No se pudo iniciar el asistente con permisos de Administrador.");
+                return new HardwareOperationResult(false, AppStrings.T("SysUacLaunchErr"));
             }
 
             process.WaitForExit(20_000);
             if (!process.HasExited)
             {
-                return new HardwareOperationResult(false, "Tiempo de espera agotado al reiniciar Audio de Windows.");
+                return new HardwareOperationResult(false, AppStrings.T("SysRestartTimeout"));
             }
 
             return process.ExitCode == 0
-                ? new HardwareOperationResult(true, "Servicios AudioEndpointBuilder y Audiosrv reiniciados correctamente. Cierra y vuelve a abrir Discord para aplicar los cambios.")
-                : new HardwareOperationResult(false, $"El reinicio de audio finalizó con código {process.ExitCode}.");
+                ? new HardwareOperationResult(true, AppStrings.T("SysRestartDone"))
+                : new HardwareOperationResult(false, AppStrings.IsEnglish
+                    ? $"Audio restart exited with code {process.ExitCode}."
+                    : $"El reinicio de audio finalizó con código {process.ExitCode}.");
         }
         catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
         {
-            return new HardwareOperationResult(false, "Elevación UAC cancelada por el usuario.");
+            return new HardwareOperationResult(false, AppStrings.T("SysUacCanceled"));
         }
         catch (Exception ex)
         {
-            return new HardwareOperationResult(false, $"Error al elevar el reinicio de audio: {ex.Message}");
+            return new HardwareOperationResult(false, AppStrings.IsEnglish
+                ? $"Failed to elevate audio restart: {ex.Message}"
+                : $"Error al elevar el reinicio de audio: {ex.Message}");
         }
     }
 
@@ -275,7 +286,7 @@ public sealed partial class WindowsSystemIntegration : ISystemIntegrationPort
     {
         if (!IsRunningAsAdministrator())
         {
-            return new HardwareOperationResult(false, "Se requieren permisos de Administrador para reiniciar Audio de Windows.");
+            return new HardwareOperationResult(false, AppStrings.T("SysAdminRequiredAudio"));
         }
 
         try

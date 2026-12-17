@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 using ViperV380.Core.Abstractions;
+using ViperV380.Core.Localization;
 using ViperV380.Core.Models;
 using ViperV380.Core.Protocols;
 
@@ -19,32 +20,38 @@ public sealed class ViperHidController : IHidLightingPort
     private readonly object _writeLock = new();
     private CancellationTokenSource? _listenCts;
     private Task? _listenTask;
-    private string? _devicePath;
-    private bool _isConnected;
-    private bool _disposed;
+    private volatile string? _devicePath;
+    private volatile bool _isConnected;
+    private volatile bool _disposed;
 
     public bool IsConnected => _isConnected;
     public string? DevicePath => _devicePath;
 
     public event Action<HardwareButtonAction>? ButtonPressed;
     public event Action<bool>? ConnectionChanged;
+    public event Action<string>? DiagnosticMessage;
 
     public bool TryConnect()
     {
+        bool connected = TryConnectInternal(out bool changed);
+        if (changed)
+        {
+            ConnectionChanged?.Invoke(connected);
+        }
+
+        return connected;
+    }
+
+    private bool TryConnectInternal(out bool changed)
+    {
         string? path = FindViperHidDevicePath();
         bool connected = !string.IsNullOrWhiteSpace(path);
-        bool changed;
 
         lock (_writeLock)
         {
             changed = connected != _isConnected || !string.Equals(_devicePath, path, StringComparison.OrdinalIgnoreCase);
             _devicePath = path;
             _isConnected = connected;
-        }
-
-        if (changed)
-        {
-            ConnectionChanged?.Invoke(connected);
         }
 
         return connected;
@@ -87,14 +94,42 @@ public sealed class ViperHidController : IHidLightingPort
 
     public HardwareOperationResult ApplyLighting(LightingSettings lighting, HardwareStatusFlags status)
     {
+        bool notifyConnectionChange = false;
+        bool nextConnectedState = false;
+        HardwareOperationResult result;
+
+        string? path;
         lock (_writeLock)
         {
-            if (string.IsNullOrWhiteSpace(_devicePath) && !TryConnect())
+            path = _devicePath;
+        }
+
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            bool found = TryConnectInternal(out bool changed);
+            if (changed)
             {
-                return new HardwareOperationResult(false, "Patriot Viper V380 HID interface (MI_03) not detected.");
+                ConnectionChanged?.Invoke(found);
             }
 
-            string path = _devicePath!;
+            if (!found)
+            {
+                return new HardwareOperationResult(false, AppStrings.IsEnglish
+                    ? "Patriot Viper V380 HID interface (MI_03) not detected."
+                    : "Interfaz HID del Patriot Viper V380 (MI_03) no detectada.");
+            }
+        }
+
+        lock (_writeLock)
+        {
+            path = _devicePath;
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return new HardwareOperationResult(false, AppStrings.IsEnglish
+                    ? "Patriot Viper V380 HID interface (MI_03) not detected."
+                    : "Interfaz HID del Patriot Viper V380 (MI_03) no detectada.");
+            }
+
             using SafeFileHandle handle = CreateFileW(
                 path,
                 GenericWrite,
@@ -107,23 +142,53 @@ public sealed class ViperHidController : IHidLightingPort
             if (handle.IsInvalid)
             {
                 int err = Marshal.GetLastWin32Error();
-                TryConnect();
-                return new HardwareOperationResult(false, $"Failed to open HID output handle (Win32 error {err}).");
-            }
-
-            byte[][] sequence = ViperHidProtocol.BuildLightingSequence(lighting, status);
-            for (int i = 0; i < sequence.Length; i++)
-            {
-                byte[] packet = sequence[i];
-                if (!WriteFile(handle, packet, (uint)packet.Length, out uint written, IntPtr.Zero) || written != packet.Length)
+                if (_isConnected || _devicePath is not null)
                 {
-                    int err = Marshal.GetLastWin32Error();
-                    return new HardwareOperationResult(false, $"HID packet #{i + 1} write failed (Win32 error {err}, written {written}).");
+                    _isConnected = false;
+                    _devicePath = null;
+                    notifyConnectionChange = true;
+                    nextConnectedState = false;
+                }
+
+                result = new HardwareOperationResult(false, AppStrings.IsEnglish
+                    ? $"Failed to open HID output handle (Win32 error {err})."
+                    : $"No se pudo abrir la interfaz HID para escritura (error Win32 {err}).");
+            }
+            else
+            {
+                byte[][] sequence = ViperHidProtocol.BuildLightingSequence(lighting, status);
+                result = new HardwareOperationResult(true, AppStrings.IsEnglish
+                    ? "RGB LED sequence sent."
+                    : "Secuencia LED RGB enviada.");
+                for (int i = 0; i < sequence.Length; i++)
+                {
+                    byte[] packet = sequence[i];
+                    if (!WriteFile(handle, packet, (uint)packet.Length, out uint written, IntPtr.Zero) || written != packet.Length)
+                    {
+                        int err = Marshal.GetLastWin32Error();
+                        if (_isConnected || _devicePath is not null)
+                        {
+                            _isConnected = false;
+                            _devicePath = null;
+                            notifyConnectionChange = true;
+                            nextConnectedState = false;
+                        }
+
+                        result = new HardwareOperationResult(false, AppStrings.IsEnglish
+                            ? $"HID packet #{i + 1} write failed (Win32 error {err}, written {written})."
+                            : $"Falló el envío del paquete HID #{i + 1} (error Win32 {err}, bytes {written}).");
+                        break;
+                    }
                 }
             }
-
-            return new HardwareOperationResult(true, "RGB LED sequence sent.");
         }
+
+        if (notifyConnectionChange)
+        {
+            ConnectionChanged?.Invoke(nextConnectedState);
+        }
+
+        return result;
     }
 
     private async Task ListenLoopAsync(CancellationToken ct)
@@ -195,7 +260,7 @@ public sealed class ViperHidController : IHidLightingPort
             {
                 break;
             }
-            catch
+            catch (Exception ex)
             {
                 bool shouldNotify;
                 lock (_writeLock)
@@ -203,6 +268,13 @@ public sealed class ViperHidController : IHidLightingPort
                     shouldNotify = _isConnected;
                     _isConnected = false;
                     _devicePath = null;
+                }
+
+                if (!ct.IsCancellationRequested)
+                {
+                    DiagnosticMessage?.Invoke(AppStrings.IsEnglish
+                        ? $"HID read interrupted ({ex.GetType().Name}: {ex.Message}). Retrying connection..."
+                        : $"Lectura HID interrumpida ({ex.GetType().Name}: {ex.Message}). Reintentando conexión...");
                 }
 
                 if (shouldNotify)

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using ViperV380.Core.Localization;
 
 namespace ViperV380.Core.Models;
 
@@ -76,7 +77,7 @@ public sealed class EqualizerSettings
         ["30 Hz", "60 Hz", "120 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz"];
 
     public bool Enabled { get; set; }
-    public string PresetName { get; set; } = "Flat";
+    public string PresetName { get; set; } = "Plano";
     public int[] BandsDb { get; set; } = new int[BandCount];
 
     public void Normalize()
@@ -96,9 +97,14 @@ public sealed class EqualizerSettings
             BandsDb[i] = Math.Clamp(BandsDb[i], MinDb, MaxDb);
         }
 
-        if (string.IsNullOrWhiteSpace(PresetName))
+        if (string.IsNullOrWhiteSpace(PresetName) ||
+            string.Equals(PresetName.Trim(), "Custom", StringComparison.OrdinalIgnoreCase))
         {
-            PresetName = "Custom";
+            PresetName = "Personalizado";
+        }
+        else if (string.Equals(PresetName.Trim(), "Flat", StringComparison.OrdinalIgnoreCase))
+        {
+            PresetName = "Plano";
         }
     }
 }
@@ -361,6 +367,7 @@ public sealed class AppConfig
     public const int CurrentSchemaVersion = 2;
 
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
+    public string Language { get; set; } = "es";
     public string ActiveProfileName { get; set; } = "Default";
     public bool StartMinimized { get; set; } = true;
     public bool AutoApplyOnConnect { get; set; } = true;
@@ -385,12 +392,23 @@ public sealed class AppConfig
 
     public HeadsetProfile GetActiveProfile()
     {
+        if (Profiles is not null && Profiles.Count > 0)
+        {
+            var found = Profiles.FirstOrDefault(p =>
+                p is not null && string.Equals(p.Name, ActiveProfileName, StringComparison.OrdinalIgnoreCase));
+            if (found is not null)
+            {
+                return found;
+            }
+        }
+
         Normalize();
-        return Profiles.First(p => string.Equals(p.Name, ActiveProfileName, StringComparison.OrdinalIgnoreCase));
+        return Profiles!.First(p => string.Equals(p.Name, ActiveProfileName, StringComparison.OrdinalIgnoreCase));
     }
 
     public void Normalize()
     {
+        Language = AppStrings.NormalizeLanguage(Language);
         Profiles ??= [];
         Profiles.RemoveAll(p => p is null);
         if (Profiles.Count == 0)

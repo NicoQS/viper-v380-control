@@ -23,6 +23,19 @@ public sealed record HeadsetConnectionSnapshot(
 
 public readonly record struct PeakMeterSnapshot(float SpeakerLeft, float SpeakerRight, float Microphone);
 
+public enum AudioFlowKind
+{
+    Render,
+    Capture
+}
+
+public sealed record ExternalAudioStateChange(
+    AudioFlowKind Flow,
+    int MasterVolumePercent,
+    int LeftVolumePercent,
+    int RightVolumePercent,
+    bool Muted);
+
 public sealed record HardwareOperationResult(bool Success, string Message);
 
 public sealed record LiveProbeReport(
@@ -44,6 +57,17 @@ public interface IConfigStore
 
 public interface IAudioDspPort : IDisposable
 {
+    event Action<ExternalAudioStateChange>? ExternalVolumeChanged;
+    event Action? EndpointsChanged;
+    event Action<bool>? MicMonitorStateChanged;
+
+    bool IsMicMonitorActive { get; }
+    HardwareOperationResult SetMicMonitorEnabled(bool enabled);
+
+    void StartMonitoring();
+    void StopMonitoring();
+    void InvalidateEndpointCache();
+
     HeadsetConnectionSnapshot InspectConnection();
     HardwareOperationResult ApplyProfile(HeadsetProfile profile);
     HardwareOperationResult SetSpeakerVolume(int leftPercent, int rightPercent, bool muted);
@@ -52,7 +76,9 @@ public interface IAudioDspPort : IDisposable
     HardwareOperationResult SetVirtualSurround71(bool enabled);
     bool? GetVirtualSurround71();
     HardwareOperationResult SetRenderProperty(AudioPropertyKey key, uint value);
+    HardwareOperationResult SetRenderProperties(IReadOnlyList<XearPropertyWrite> writes);
     HardwareOperationResult SetCaptureProperty(AudioPropertyKey key, uint value);
+    HardwareOperationResult SetCaptureProperties(IReadOnlyList<XearPropertyWrite> writes);
     uint? ReadRenderProperty(AudioPropertyKey key);
     uint? ReadCaptureProperty(AudioPropertyKey key);
     PeakMeterSnapshot ReadPeakMeters();
@@ -65,6 +91,7 @@ public interface IHidLightingPort : IDisposable
     string? DevicePath { get; }
     event Action<HardwareButtonAction>? ButtonPressed;
     event Action<bool>? ConnectionChanged;
+    event Action<string>? DiagnosticMessage;
 
     bool TryConnect();
     void StartListening();

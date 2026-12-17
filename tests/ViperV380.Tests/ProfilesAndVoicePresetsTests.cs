@@ -78,6 +78,17 @@ public sealed class ProfilesAndVoicePresetsTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("Flat", "Plano")]
+    [InlineData("Custom", "Personalizado")]
+    [InlineData("", "Personalizado")]
+    public void EqualizerSettings_Normalize_MapsLegacyEnglishNamesToSpanish(string input, string expected)
+    {
+        var eq = new EqualizerSettings { PresetName = input };
+        eq.Normalize();
+        Assert.Equal(expected, eq.PresetName);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_tempDir))

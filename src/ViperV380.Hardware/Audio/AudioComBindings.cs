@@ -12,6 +12,9 @@ internal static class CoreAudioGuids
     public static readonly Guid IidKsControl = new("28F54685-06FD-11D2-B27A-00A0C9223196");
     public static readonly Guid IidAudioVolumeLevel = new("7FB7B48F-531D-44A2-BCB3-5AD5A134B3DC");
     public static readonly Guid IidAudioMute = new("DF45AEEA-B74A-4B6B-AFAD-2366B6AA012E");
+    public static readonly Guid IidAudioClient = new("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2");
+    public static readonly Guid IidAudioCaptureClient = new("C8ADBD64-E71E-48A0-A4DE-185C395CD317");
+    public static readonly Guid IidAudioRenderClient = new("F294ACFC-3146-4483-A7BF-ADDCA7C260E2");
 
     public static readonly NativePropertyKey DeviceFriendlyName =
         new(new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), 14);
@@ -72,8 +75,18 @@ internal interface IAudioDeviceEnumerator
     [PreserveSig] int EnumAudioEndpoints(int dataFlow, uint stateMask, out IAudioDeviceCollection devices);
     [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IAudioDevice endpoint);
     [PreserveSig] int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IAudioDevice device);
-    [PreserveSig] int RegisterNotification(IntPtr client);
-    [PreserveSig] int UnregisterNotification(IntPtr client);
+    [PreserveSig] int RegisterEndpointNotificationCallback(IMMNotificationClientCom client);
+    [PreserveSig] int UnregisterEndpointNotificationCallback(IMMNotificationClientCom client);
+}
+
+[ComImport, Guid("7991EEC9-7E89-4D85-8390-6C703CEC60C0"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IMMNotificationClientCom
+{
+    [PreserveSig] int OnDeviceStateChanged([MarshalAs(UnmanagedType.LPWStr)] string? deviceId, uint newState);
+    [PreserveSig] int OnDeviceAdded([MarshalAs(UnmanagedType.LPWStr)] string? deviceId);
+    [PreserveSig] int OnDeviceRemoved([MarshalAs(UnmanagedType.LPWStr)] string? deviceId);
+    [PreserveSig] int OnDefaultDeviceChanged(int dataFlow, int role, [MarshalAs(UnmanagedType.LPWStr)] string? defaultDeviceId);
+    [PreserveSig] int OnPropertyValueChanged([MarshalAs(UnmanagedType.LPWStr)] string? deviceId, NativePropertyKey key);
 }
 
 [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -118,11 +131,17 @@ internal interface IPolicyConfigVistaCom
     [PreserveSig] int Reserved10(IntPtr a, int b);
 }
 
+[ComImport, Guid("657804FA-D6AD-4496-8A60-352752AF4F89"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IEndpointVolumeCallbackCom
+{
+    [PreserveSig] int OnNotify(IntPtr pNotify);
+}
+
 [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IEndpointVolumeCom
 {
-    [PreserveSig] int Reserved0(IntPtr cb);
-    [PreserveSig] int Reserved1(IntPtr cb);
+    [PreserveSig] int RegisterControlChangeNotify(IEndpointVolumeCallbackCom callback);
+    [PreserveSig] int UnregisterControlChangeNotify(IEndpointVolumeCallbackCom callback);
     [PreserveSig] int GetChannelCount(out uint count);
     [PreserveSig] int Reserved3(float db, ref Guid ctx);
     [PreserveSig] int SetMasterVolumeLevelScalar(float level, ref Guid ctx);
@@ -205,6 +224,61 @@ internal interface ISubunitMuteCom
 {
     [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, ref Guid ctx);
     [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+internal struct WaveFormatEx
+{
+    public ushort FormatTag;
+    public ushort Channels;
+    public uint SamplesPerSec;
+    public uint AvgBytesPerSec;
+    public ushort BlockAlign;
+    public ushort BitsPerSample;
+    public ushort CbSize;
+
+    public static WaveFormatEx CreateStereo48kFloat() => new()
+    {
+        FormatTag = 3, // WAVE_FORMAT_IEEE_FLOAT
+        Channels = 2,
+        SamplesPerSec = 48_000,
+        BitsPerSample = 32,
+        BlockAlign = 8,
+        AvgBytesPerSec = 48_000 * 8,
+        CbSize = 0
+    };
+}
+
+[ComImport, Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IAudioClientCom
+{
+    [PreserveSig] int Initialize(int shareMode, uint streamFlags, long hnsBufferDuration, long hnsPeriodicity, ref WaveFormatEx format, IntPtr audioSessionGuid);
+    [PreserveSig] int GetBufferSize(out uint numBufferFrames);
+    [PreserveSig] int GetStreamLatency(out long latency);
+    [PreserveSig] int GetCurrentPadding(out uint numPaddingFrames);
+    [PreserveSig] int IsFormatSupported(int shareMode, ref WaveFormatEx format, out IntPtr closestMatch);
+    [PreserveSig] int GetMixFormat(out IntPtr deviceFormat);
+    [PreserveSig] int GetDevicePeriod(out long defaultDevicePeriod, out long minimumDevicePeriod);
+    [PreserveSig] int Start();
+    [PreserveSig] int Stop();
+    [PreserveSig] int Reset();
+    [PreserveSig] int SetEventHandle(IntPtr eventHandle);
+    [PreserveSig] int GetService(ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object service);
+}
+
+[ComImport, Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IAudioCaptureClientCom
+{
+    [PreserveSig] int GetBuffer(out IntPtr data, out uint numFramesToRead, out uint flags, out ulong devicePosition, out ulong qpcPosition);
+    [PreserveSig] int ReleaseBuffer(uint numFramesRead);
+    [PreserveSig] int GetNextPacketSize(out uint numFramesInNextPacket);
+}
+
+[ComImport, Guid("F294ACFC-3146-4483-A7BF-ADDCA7C260E2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IAudioRenderClientCom
+{
+    [PreserveSig] int GetBuffer(uint numFramesRequested, out IntPtr data);
+    [PreserveSig] int ReleaseBuffer(uint numFramesWritten, uint flags);
 }
 
 [ComImport, Guid("7FB7B48F-531D-44A2-BCB3-5AD5A134B3DC"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

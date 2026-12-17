@@ -17,29 +17,437 @@ public sealed class ViperAudioDspAdapter : IAudioDspPort
     private const uint KsPropertyTypeGetTopology = 0x10000001u;
     private const uint KsPropertyTypeSetTopology = 0x10000002u;
 
+    // Dedicated event context GUID so our own Core Audio writes do not echo back through IAudioEndpointVolumeCallback
+    private static readonly Guid AppVolumeEventContext = new("7B6C3E18-4D92-48D1-9E5F-380C6533A101");
+
     private readonly object _sync = new();
     private readonly ISystemIntegrationPort? _systemIntegration;
+    private readonly WasapiMicMonitor _micMonitor = new();
     private string? _cachedRenderId;
     private string? _cachedCaptureId;
     private IMeterInfoCom? _cachedRenderMeter;
     private IMeterInfoCom? _cachedCaptureMeter;
     private DateTime _lastEndpointProbeUtc = DateTime.MinValue;
-    private bool _disposed;
+
+    private bool _monitoring;
+    private int _endpointRefreshPending;
+    private IAudioDeviceEnumerator? _notificationEnumerator;
+    private EndpointNotificationClient? _notificationClient;
+    private string? _monitoredRenderId;
+    private string? _monitoredCaptureId;
+    private IEndpointVolumeCom? _renderVolumeMonitor;
+    private EndpointVolumeCallback? _renderVolumeCallback;
+    private IEndpointVolumeCom? _captureVolumeMonitor;
+    private EndpointVolumeCallback? _captureVolumeCallback;
+    private volatile bool _disposed;
+
+    public event Action<ExternalAudioStateChange>? ExternalVolumeChanged;
+    public event Action? EndpointsChanged;
+    public event Action<bool>? MicMonitorStateChanged;
+
+    public bool IsMicMonitorActive => _micMonitor.IsActive;
 
     public ViperAudioDspAdapter(ISystemIntegrationPort? systemIntegration = null)
     {
         _systemIntegration = systemIntegration;
+        _micMonitor.StateChanged += active => MicMonitorStateChanged?.Invoke(active);
+    }
+
+    public HardwareOperationResult SetMicMonitorEnabled(bool enabled)
+    {
+        if (!enabled)
+        {
+            _micMonitor.Stop();
+            return new HardwareOperationResult(true, "OK");
+        }
+
+        string? captureId;
+        string? renderId;
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return new HardwareOperationResult(false, "Audio adapter is disposed.");
+            }
+
+            captureId = FindViperEndpoint(FlowCapture)?.Id;
+            renderId = FindViperEndpoint(FlowRender)?.Id;
+        }
+
+        if (captureId is null || renderId is null)
+        {
+            return new HardwareOperationResult(false, ViperV380.Core.Localization.AppStrings.IsEnglish
+                ? "Both Viper V380 microphone and speaker must be connected to listen live."
+                : "El micrófono y los auriculares Viper V380 deben estar conectados para escuchar en vivo.");
+        }
+
+        return _micMonitor.Start(captureId, renderId);
+    }
+
+    public void StartMonitoring()
+    {
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _monitoring = true;
+            EnsureNotificationClientUnsafe();
+            RefreshVolumeMonitorsUnsafe(out _);
+        }
+    }
+
+    public void StopMonitoring()
+    {
+        MonitoringHandles handles;
+        lock (_sync)
+        {
+            _monitoring = false;
+            handles = DetachMonitoringUnsafe();
+        }
+
+        ReleaseMonitoringHandles(handles);
     }
 
     public void InvalidateEndpointCache()
     {
+        _micMonitor.Stop();
+
+        MonitoringHandles oldHandles;
+        bool shouldReattach;
         lock (_sync)
         {
             ReleaseCachedMetersUnsafe();
+            oldHandles = DetachMonitoringUnsafe();
             _cachedRenderId = null;
             _cachedCaptureId = null;
             _lastEndpointProbeUtc = DateTime.MinValue;
+            shouldReattach = _monitoring && !_disposed;
         }
+
+        ReleaseMonitoringHandles(oldHandles);
+
+        if (shouldReattach)
+        {
+            lock (_sync)
+            {
+                if (_monitoring && !_disposed)
+                {
+                    EnsureNotificationClientUnsafe();
+                    RefreshVolumeMonitorsUnsafe(out _);
+                }
+            }
+        }
+    }
+
+    private void EnsureNotificationClientUnsafe()
+    {
+        if (_notificationEnumerator is not null)
+        {
+            return;
+        }
+
+        var enumerator = CreateDeviceEnumerator();
+        if (enumerator is null)
+        {
+            return;
+        }
+
+        var client = new EndpointNotificationClient(ScheduleEndpointNotificationRefresh);
+        int hr = enumerator.RegisterEndpointNotificationCallback(client);
+        if (hr >= 0)
+        {
+            _notificationEnumerator = enumerator;
+            _notificationClient = client;
+        }
+        else
+        {
+            Marshal.ReleaseComObject(enumerator);
+        }
+    }
+
+    private void RefreshVolumeMonitorsUnsafe(out bool endpointsChanged)
+    {
+        string? nextRender = FindViperEndpoint(FlowRender)?.Id;
+        string? nextCapture = FindViperEndpoint(FlowCapture)?.Id;
+
+        bool renderChanged = !string.Equals(nextRender, _monitoredRenderId, StringComparison.OrdinalIgnoreCase);
+        bool captureChanged = !string.Equals(nextCapture, _monitoredCaptureId, StringComparison.OrdinalIgnoreCase);
+        endpointsChanged = renderChanged || captureChanged;
+
+        if (renderChanged || (_renderVolumeMonitor is null && nextRender is not null))
+        {
+            ReleaseVolumeMonitorUnsafe(ref _renderVolumeMonitor, ref _renderVolumeCallback);
+            _monitoredRenderId = nextRender;
+            if (nextRender is not null)
+            {
+                TryAttachVolumeMonitor(nextRender, AudioFlowKind.Render, out _renderVolumeMonitor, out _renderVolumeCallback);
+            }
+        }
+
+        if (captureChanged || (_captureVolumeMonitor is null && nextCapture is not null))
+        {
+            ReleaseVolumeMonitorUnsafe(ref _captureVolumeMonitor, ref _captureVolumeCallback);
+            _monitoredCaptureId = nextCapture;
+            if (nextCapture is not null)
+            {
+                TryAttachVolumeMonitor(nextCapture, AudioFlowKind.Capture, out _captureVolumeMonitor, out _captureVolumeCallback);
+            }
+        }
+    }
+
+    private void TryAttachVolumeMonitor(
+        string endpointId,
+        AudioFlowKind flow,
+        out IEndpointVolumeCom? volumeMonitor,
+        out EndpointVolumeCallback? callback)
+    {
+        volumeMonitor = null;
+        callback = null;
+
+        var enumerator = CreateDeviceEnumerator();
+        if (enumerator is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (enumerator.GetDevice(endpointId, out var device) < 0 || device is null)
+            {
+                return;
+            }
+
+            try
+            {
+                Guid volIid = CoreAudioGuids.IidEndpointVolume;
+                if (device.Activate(ref volIid, ClsCtxAll, IntPtr.Zero, out object rawVol) < 0 || rawVol is not IEndpointVolumeCom vol)
+                {
+                    return;
+                }
+
+                var cb = new EndpointVolumeCallback(flow, DispatchExternalVolumeChanged);
+                if (vol.RegisterControlChangeNotify(cb) >= 0)
+                {
+                    volumeMonitor = vol;
+                    callback = cb;
+                }
+                else
+                {
+                    Marshal.ReleaseComObject(vol);
+                }
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(device);
+            }
+        }
+        catch
+        {
+            // Device may have disappeared mid-attach; subsequent endpoint notifications will re-attach.
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(enumerator);
+        }
+    }
+
+    private readonly record struct MonitoringHandles(
+        IEndpointVolumeCom? RenderVol,
+        EndpointVolumeCallback? RenderCb,
+        IEndpointVolumeCom? CaptureVol,
+        EndpointVolumeCallback? CaptureCb,
+        IAudioDeviceEnumerator? Enumerator,
+        EndpointNotificationClient? Client);
+
+    private MonitoringHandles DetachMonitoringUnsafe()
+    {
+        var handles = new MonitoringHandles(
+            _renderVolumeMonitor,
+            _renderVolumeCallback,
+            _captureVolumeMonitor,
+            _captureVolumeCallback,
+            _notificationEnumerator,
+            _notificationClient);
+
+        _renderVolumeMonitor = null;
+        _renderVolumeCallback = null;
+        _captureVolumeMonitor = null;
+        _captureVolumeCallback = null;
+        _monitoredRenderId = null;
+        _monitoredCaptureId = null;
+        _notificationEnumerator = null;
+        _notificationClient = null;
+        return handles;
+    }
+
+    private static void ReleaseMonitoringHandles(MonitoringHandles handles)
+    {
+        var rVol = handles.RenderVol;
+        var rCb = handles.RenderCb;
+        ReleaseVolumeMonitorUnsafe(ref rVol, ref rCb);
+
+        var cVol = handles.CaptureVol;
+        var cCb = handles.CaptureCb;
+        ReleaseVolumeMonitorUnsafe(ref cVol, ref cCb);
+
+        if (handles.Enumerator is not null)
+        {
+            try
+            {
+                if (handles.Client is not null)
+                {
+                    handles.Enumerator.UnregisterEndpointNotificationCallback(handles.Client);
+                }
+            }
+            catch
+            {
+                // Expected if Audiosrv restarted.
+            }
+
+            try
+            {
+                Marshal.ReleaseComObject(handles.Enumerator);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private static void ReleaseVolumeMonitorUnsafe(
+        ref IEndpointVolumeCom? monitor,
+        ref EndpointVolumeCallback? callback)
+    {
+        if (monitor is null)
+        {
+            callback = null;
+            return;
+        }
+
+        try
+        {
+            if (callback is not null)
+            {
+                monitor.UnregisterControlChangeNotify(callback);
+            }
+        }
+        catch
+        {
+            // Expected if endpoint disconnected or Audiosrv restarted.
+        }
+
+        try
+        {
+            Marshal.ReleaseComObject(monitor);
+        }
+        catch
+        {
+        }
+
+        monitor = null;
+        callback = null;
+    }
+
+    private void DispatchExternalVolumeChanged(ExternalAudioStateChange change)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            if (!_disposed)
+            {
+                ExternalVolumeChanged?.Invoke(change);
+            }
+        });
+    }
+
+    private void ScheduleEndpointNotificationRefresh()
+    {
+        if (_disposed || Interlocked.Exchange(ref _endpointRefreshPending, 1) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    Thread.Sleep(150);
+                    Interlocked.Exchange(ref _endpointRefreshPending, 0);
+
+                    bool changed = false;
+                    lock (_sync)
+                    {
+                        if (_disposed || !_monitoring)
+                        {
+                            return;
+                        }
+
+                        RefreshVolumeMonitorsUnsafe(out changed);
+                        if (changed)
+                        {
+                            ReleaseCachedMetersUnsafe();
+                            _cachedRenderId = null;
+                            _cachedCaptureId = null;
+                            _lastEndpointProbeUtc = DateTime.MinValue;
+                        }
+                    }
+
+                    if (changed && !_disposed)
+                    {
+                        EndpointsChanged?.Invoke();
+                    }
+                }
+                catch
+                {
+                    Interlocked.Exchange(ref _endpointRefreshPending, 0);
+                }
+            });
+        }
+        catch
+        {
+            Interlocked.Exchange(ref _endpointRefreshPending, 0);
+        }
+    }
+
+    private static int ScalarToPercent(float scalar)
+    {
+        if (!float.IsFinite(scalar))
+        {
+            return 0;
+        }
+
+        return (int)Math.Round(Math.Clamp(scalar, 0f, 1f) * 100f);
+    }
+
+    public static ExternalAudioStateChange ParseVolumeNotification(
+        AudioFlowKind flow,
+        bool muted,
+        float masterScalar,
+        ReadOnlySpan<float> channelScalars)
+    {
+        int master = ScalarToPercent(masterScalar);
+        if (flow == AudioFlowKind.Render && channelScalars.Length >= 2)
+        {
+            int left = ScalarToPercent(channelScalars[0]);
+            int right = ScalarToPercent(channelScalars[1]);
+            if (Math.Abs(left - right) <= 1)
+            {
+                return new ExternalAudioStateChange(flow, master, master, master, muted);
+            }
+
+            return new ExternalAudioStateChange(flow, (left + right) / 2, left, right, muted);
+        }
+
+        return new ExternalAudioStateChange(flow, master, master, master, muted);
     }
 
     private void ReleaseCachedMetersUnsafe()
@@ -111,13 +519,10 @@ public sealed class ViperAudioDspAdapter : IAudioDspPort
             if (render is not null)
             {
                 var renderBatch = XearDspCodec.BuildRenderPropertyBatch(profile);
-                foreach (var item in renderBatch)
+                var renderBatchRes = WriteFxPropertiesBatchInternal(render.Id, renderBatch);
+                if (!renderBatchRes.Success)
                 {
-                    var res = WriteFxPropertyInternal(render.Id, item.Key, item.Value);
-                    if (!res.Success)
-                    {
-                        errors.Add($"Render {item.Key.ToRegistryValueName()}: {res.Message}");
-                    }
+                    errors.Add($"Render DSP: {renderBatchRes.Message}");
                 }
 
                 var surRes = SetVirtualSurroundInternal(render.Id, profile.Speaker.VirtualSurround71);
@@ -145,13 +550,10 @@ public sealed class ViperAudioDspAdapter : IAudioDspPort
             if (capture is not null)
             {
                 var captureBatch = XearDspCodec.BuildCapturePropertyBatch(profile);
-                foreach (var item in captureBatch)
+                var captureBatchRes = WriteFxPropertiesBatchInternal(capture.Id, captureBatch);
+                if (!captureBatchRes.Success)
                 {
-                    var res = WriteFxPropertyInternal(capture.Id, item.Key, item.Value);
-                    if (!res.Success)
-                    {
-                        errors.Add($"Capture {item.Key.ToRegistryValueName()}: {res.Message}");
-                    }
+                    errors.Add($"Capture DSP: {captureBatchRes.Message}");
                 }
 
                 var micVolRes = SetMicrophoneVolumeInternal(capture.Id, profile.Microphone.Volume, profile.Microphone.Muted);
@@ -244,6 +646,17 @@ public sealed class ViperAudioDspAdapter : IAudioDspPort
         }
     }
 
+    public HardwareOperationResult SetRenderProperties(IReadOnlyList<XearPropertyWrite> writes)
+    {
+        lock (_sync)
+        {
+            var render = FindViperEndpoint(FlowRender);
+            return render is null
+                ? new HardwareOperationResult(false, "Speaker endpoint unavailable.")
+                : WriteFxPropertiesBatchInternal(render.Id, writes);
+        }
+    }
+
     public HardwareOperationResult SetCaptureProperty(AudioPropertyKey key, uint value)
     {
         lock (_sync)
@@ -252,6 +665,17 @@ public sealed class ViperAudioDspAdapter : IAudioDspPort
             return capture is null
                 ? new HardwareOperationResult(false, "Microphone endpoint unavailable.")
                 : WriteFxPropertyInternal(capture.Id, key, value);
+        }
+    }
+
+    public HardwareOperationResult SetCaptureProperties(IReadOnlyList<XearPropertyWrite> writes)
+    {
+        lock (_sync)
+        {
+            var capture = FindViperEndpoint(FlowCapture);
+            return capture is null
+                ? new HardwareOperationResult(false, "Microphone endpoint unavailable.")
+                : WriteFxPropertiesBatchInternal(capture.Id, writes);
         }
     }
 
@@ -282,6 +706,10 @@ public sealed class ViperAudioDspAdapter : IAudioDspPort
 
         lock (_sync)
         {
+            if (_disposed)
+            {
+                return default;
+            }
             if ((DateTime.UtcNow - _lastEndpointProbeUtc).TotalSeconds >= 5 || (_cachedRenderId is null && _cachedCaptureId is null))
             {
                 string? nextRender = FindViperEndpoint(FlowRender)?.Id;
@@ -473,9 +901,55 @@ public sealed class ViperAudioDspAdapter : IAudioDspPort
             var nativeKey = new NativePropertyKey(key.FormatId, key.PropertyId);
             var variant = NativePropVariant.FromUInt32(value);
             int hr = policy.SetPropertyValue(endpointId, 1, ref nativeKey, ref variant);
-            return hr == 0
+            return hr >= 0
                 ? new HardwareOperationResult(true, "OK")
                 : new HardwareOperationResult(false, $"HRESULT 0x{hr:X8}");
+        }
+        catch (Exception ex)
+        {
+            return new HardwareOperationResult(false, ex.Message);
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(policy);
+        }
+    }
+
+    private static HardwareOperationResult WriteFxPropertiesBatchInternal(string endpointId, IReadOnlyList<XearPropertyWrite> writes)
+    {
+        if (writes.Count == 0)
+        {
+            return new HardwareOperationResult(true, "OK");
+        }
+
+        var policy = CreatePolicyConfig();
+        if (policy is null)
+        {
+            return new HardwareOperationResult(false, "Unable to create IPolicyConfigVista COM object.");
+        }
+
+        try
+        {
+            List<string>? errors = null;
+            for (int i = 0; i < writes.Count; i++)
+            {
+                var item = writes[i];
+                var nativeKey = new NativePropertyKey(item.Key.FormatId, item.Key.PropertyId);
+                var variant = NativePropVariant.FromUInt32(item.Value);
+                int hr = policy.SetPropertyValue(endpointId, 1, ref nativeKey, ref variant);
+                if (hr < 0)
+                {
+                    errors ??= [];
+                    if (errors.Count < 3)
+                    {
+                        errors.Add($"{item.Key.ToRegistryValueName()} (0x{hr:X8})");
+                    }
+                }
+            }
+
+            return errors is null
+                ? new HardwareOperationResult(true, "OK")
+                : new HardwareOperationResult(false, string.Join("; ", errors));
         }
         catch (Exception ex)
         {
@@ -496,7 +970,7 @@ public sealed class ViperAudioDspAdapter : IAudioDspPort
             {
                 var nativeKey = new NativePropertyKey(key.FormatId, key.PropertyId);
                 int hr = policy.GetPropertyValue(endpointId, 1, ref nativeKey, out var variant);
-                if (hr == 0)
+                if (hr >= 0)
                 {
                     try
                     {
@@ -665,7 +1139,7 @@ public sealed class ViperAudioDspAdapter : IAudioDspPort
                         sizeof(uint),
                         out _);
 
-                    return hr == 0;
+                    return hr >= 0;
                 }
                 finally
                 {
@@ -872,7 +1346,7 @@ public sealed class ViperAudioDspAdapter : IAudioDspPort
         bool enabled,
         int volumePercent)
     {
-        Guid ctx = Guid.Empty;
+        Guid ctx = AppVolumeEventContext;
         try
         {
             if (muteSub is not null)
@@ -988,7 +1462,7 @@ public sealed class ViperAudioDspAdapter : IAudioDspPort
     {
         return WithEndpointVolume(endpointId, vol =>
         {
-            Guid ctx = Guid.Empty;
+            Guid ctx = AppVolumeEventContext;
             float left = Math.Clamp(leftPercent, 0, 100) / 100f;
             float right = Math.Clamp(rightPercent, 0, 100) / 100f;
 
@@ -1046,7 +1520,7 @@ public sealed class ViperAudioDspAdapter : IAudioDspPort
     {
         return WithEndpointVolume(endpointId, vol =>
         {
-            Guid ctx = Guid.Empty;
+            Guid ctx = AppVolumeEventContext;
             int muteHr = vol.SetMute(muted, ref ctx);
             if (muteHr < 0)
             {
@@ -1215,56 +1689,59 @@ public sealed class ViperAudioDspAdapter : IAudioDspPort
 
     public IReadOnlyList<string> InspectRenderTopologyDiagnostics()
     {
-        var lines = new List<string>();
-        var render = FindViperEndpoint(FlowRender);
-        if (render is null)
+        lock (_sync)
         {
-            lines.Add("Render endpoint not found.");
-            return lines;
-        }
-
-        var topo = OpenAdapterTopology(render.Id, out string? adapterId);
-        lines.Add($"AdapterId={adapterId ?? "null"}, TopoOpened={topo is not null}");
-        if (topo is null)
-        {
-            return lines;
-        }
-
-        try
-        {
-            topo.GetSubunitCount(out uint count);
-            lines.Add($"SubunitCount={count}");
-            for (uint i = 0; i < count; i++)
+            var lines = new List<string>();
+            var render = FindViperEndpoint(FlowRender);
+            if (render is null)
             {
-                if (topo.GetSubunit(i, out object raw) != 0 || raw is null)
-                {
-                    continue;
-                }
+                lines.Add("Render endpoint not found.");
+                return lines;
+            }
 
-                try
+            var topo = OpenAdapterTopology(render.Id, out string? adapterId);
+            lines.Add($"AdapterId={adapterId ?? "null"}, TopoOpened={topo is not null}");
+            if (topo is null)
+            {
+                return lines;
+            }
+
+            try
+            {
+                topo.GetSubunitCount(out uint count);
+                lines.Add($"SubunitCount={count}");
+                for (uint i = 0; i < count; i++)
                 {
-                    if (raw is ITopologyPartCom part)
+                    if (topo.GetSubunit(i, out object raw) != 0 || raw is null)
                     {
-                        part.GetName(out string name);
-                        part.GetLocalId(out uint lid);
-                        part.GetSubType(out Guid subType);
-                        string incoming = DescribeLinkedParts(part, incoming: true);
-                        string outgoing = DescribeLinkedParts(part, incoming: false);
-                        lines.Add($"  Sub[{i}] lid=0x{lid:X8} (node={lid & 0xFFFF}) subType={subType} name='{name}' in=[{incoming}] out=[{outgoing}]");
+                        continue;
+                    }
+
+                    try
+                    {
+                        if (raw is ITopologyPartCom part)
+                        {
+                            part.GetName(out string name);
+                            part.GetLocalId(out uint lid);
+                            part.GetSubType(out Guid subType);
+                            string incoming = DescribeLinkedParts(part, incoming: true);
+                            string outgoing = DescribeLinkedParts(part, incoming: false);
+                            lines.Add($"  Sub[{i}] lid=0x{lid:X8} (node={lid & 0xFFFF}) subType={subType} name='{name}' in=[{incoming}] out=[{outgoing}]");
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.ReleaseComObject(raw);
                     }
                 }
-                finally
-                {
-                    Marshal.ReleaseComObject(raw);
-                }
             }
-        }
-        finally
-        {
-            Marshal.ReleaseComObject(topo);
-        }
+            finally
+            {
+                Marshal.ReleaseComObject(topo);
+            }
 
-        return lines;
+            return lines;
+        }
     }
 
     private static string DescribeLinkedParts(ITopologyPartCom part, bool incoming)
@@ -1309,6 +1786,8 @@ public sealed class ViperAudioDspAdapter : IAudioDspPort
 
     public void Dispose()
     {
+        _micMonitor.Dispose();
+        MonitoringHandles handles;
         lock (_sync)
         {
             if (_disposed)
@@ -1317,7 +1796,78 @@ public sealed class ViperAudioDspAdapter : IAudioDspPort
             }
 
             _disposed = true;
+            _monitoring = false;
+            handles = DetachMonitoringUnsafe();
             ReleaseCachedMetersUnsafe();
         }
+
+        ReleaseMonitoringHandles(handles);
+    }
+
+    [ClassInterface(ClassInterfaceType.None)]
+    private sealed class EndpointVolumeCallback(AudioFlowKind flow, Action<ExternalAudioStateChange> onExternalChange)
+        : IEndpointVolumeCallbackCom
+    {
+        public int OnNotify(IntPtr pNotify)
+        {
+            if (pNotify == IntPtr.Zero)
+            {
+                return 0;
+            }
+
+            try
+            {
+                Guid ctx = Marshal.PtrToStructure<Guid>(pNotify);
+                if (ctx == AppVolumeEventContext)
+                {
+                    return 0;
+                }
+
+                bool muted = Marshal.ReadInt32(pNotify, 16) != 0;
+                float master = BitConverter.Int32BitsToSingle(Marshal.ReadInt32(pNotify, 20));
+                int channelCount = Math.Clamp(Marshal.ReadInt32(pNotify, 24), 0, 16);
+
+                Span<float> channels = stackalloc float[channelCount];
+                for (int i = 0; i < channelCount; i++)
+                {
+                    channels[i] = BitConverter.Int32BitsToSingle(Marshal.ReadInt32(pNotify, 28 + (i * 4)));
+                }
+
+                var change = ParseVolumeNotification(flow, muted, master, channels);
+                onExternalChange(change);
+            }
+            catch
+            {
+                // Never propagate managed exceptions across a Core Audio COM callback boundary.
+            }
+
+            return 0;
+        }
+    }
+
+    [ClassInterface(ClassInterfaceType.None)]
+    private sealed class EndpointNotificationClient(Action onEndpointsChanged) : IMMNotificationClientCom
+    {
+        public int OnDeviceStateChanged(string? deviceId, uint newState)
+        {
+            try { onEndpointsChanged(); } catch { }
+            return 0;
+        }
+
+        public int OnDeviceAdded(string? deviceId)
+        {
+            try { onEndpointsChanged(); } catch { }
+            return 0;
+        }
+
+        public int OnDeviceRemoved(string? deviceId)
+        {
+            try { onEndpointsChanged(); } catch { }
+            return 0;
+        }
+
+        public int OnDefaultDeviceChanged(int dataFlow, int role, string? defaultDeviceId) => 0;
+
+        public int OnPropertyValueChanged(string? deviceId, NativePropertyKey key) => 0;
     }
 }

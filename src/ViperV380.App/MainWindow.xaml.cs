@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
+using ViperV380.Core.Localization;
 using ViperV380.Core.Models;
 using ViperV380.Core.Protocols;
 using ViperV380.Core.Services;
@@ -19,28 +20,41 @@ namespace ViperV380.App;
 
 public partial class MainWindow : Window
 {
+    private sealed record EqPresetItem(string CanonicalName, string DisplayName)
+    {
+        public override string ToString() => DisplayName;
+    }
+
     private readonly HeadsetCoordinator _coordinator;
     private readonly Action _exitCallback;
     private readonly DispatcherTimer _meterTimer;
+    private readonly DispatcherTimer _rgbDebounceTimer;
     private readonly Slider[] _eqSliders = new Slider[EqualizerSettings.BandCount];
     private readonly TextBlock[] _eqLabels = new TextBlock[EqualizerSettings.BandCount];
-    private readonly List<(VoiceEffectPreset Preset, Button Button)> _lolVoiceButtons = [];
+    private readonly List<(VoiceEffectPreset Preset, Button Button, TextBlock TitleBlock, TextBlock SubtitleBlock)> _lolVoiceButtons = [];
+    private readonly List<(string NameEs, string NameEn, byte R, byte G, byte B, Button Button)> _swatchButtons = [];
+    private readonly List<EqPresetItem> _eqPresetItems = [];
+    private string _lastProfileSignature = string.Empty;
+    private string _appliedLanguage = string.Empty;
+    private bool _systemTabDirty = true;
+    private bool _pendingRgbPush;
+    private bool _systemActionBusy;
     private bool _syncingUi;
     private bool _forceClose;
     private bool _isClosing;
 
-    private static readonly (string Name, byte R, byte G, byte B)[] QuickSwatches =
+    private static readonly (string NameEs, string NameEn, byte R, byte G, byte B)[] QuickSwatches =
     [
-        ("Carmesí Viper", 229, 25, 55),
-        ("Ámbar CS2", 255, 176, 0),
-        ("Rojo Puro", 255, 0, 0),
-        ("Naranja Neón", 255, 95, 0),
-        ("Esmeralda", 0, 220, 90),
-        ("Cian Neón", 0, 210, 255),
-        ("Azul Cobalto", 30, 90, 255),
-        ("Violeta Eléctrico", 155, 45, 255),
-        ("Magenta", 255, 0, 150),
-        ("Blanco Ártico", 255, 255, 255)
+        ("Carmesí Viper", "Viper Crimson", 229, 25, 55),
+        ("Ámbar CS2", "CS2 Amber", 255, 176, 0),
+        ("Rojo Puro", "Pure Red", 255, 0, 0),
+        ("Naranja Neón", "Neon Orange", 255, 95, 0),
+        ("Esmeralda", "Emerald", 0, 220, 90),
+        ("Cian Neón", "Neon Cyan", 0, 210, 255),
+        ("Azul Cobalto", "Cobalt Blue", 30, 90, 255),
+        ("Violeta Eléctrico", "Electric Violet", 155, 45, 255),
+        ("Magenta", "Magenta", 255, 0, 150),
+        ("Blanco Ártico", "Arctic White", 255, 255, 255)
     ];
 
     public MainWindow(HeadsetCoordinator coordinator, Action exitCallback)
@@ -54,6 +68,17 @@ public partial class MainWindow : Window
         _meterTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(55) };
         _meterTimer.Tick += (_, _) => UpdatePeakMeters();
 
+        _rgbDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(35) };
+        _rgbDebounceTimer.Tick += (_, _) => FlushPendingRgbPush();
+
+        // Load prior startup logs BEFORE subscribing so early entries are never dropped
+        var initialLogs = _coordinator.GetActivityLog();
+        if (initialLogs.Count > 0)
+        {
+            ActivityLogBox.Text = string.Join(Environment.NewLine, initialLogs) + Environment.NewLine;
+            ActivityLogBox.ScrollToEnd();
+        }
+
         _coordinator.StateChanged += OnCoordinatorStateChanged;
         _coordinator.ActivityLogged += OnActivityLogged;
 
@@ -61,11 +86,13 @@ public partial class MainWindow : Window
         {
             if (IsVisible)
             {
+                _systemTabDirty = true;
                 SyncUiFromState();
                 _meterTimer.Start();
             }
             else
             {
+                FlushPendingRgbPush();
                 _meterTimer.Stop();
             }
         };
@@ -81,12 +108,14 @@ public partial class MainWindow : Window
         }
 
         _forceClose = true;
+        FlushPendingRgbPush();
         _meterTimer.Stop();
         Close();
     }
 
     protected override void OnClosing(CancelEventArgs e)
     {
+        FlushPendingRgbPush();
         if (!_forceClose && _coordinator.Config.MinimizeToTrayOnClose)
         {
             e.Cancel = true;
@@ -97,6 +126,7 @@ public partial class MainWindow : Window
 
         _isClosing = true;
         _meterTimer.Stop();
+        _rgbDebounceTimer.Stop();
         _coordinator.StateChanged -= OnCoordinatorStateChanged;
         _coordinator.ActivityLogged -= OnActivityLogged;
         base.OnClosing(e);
@@ -109,14 +139,6 @@ public partial class MainWindow : Window
 
     private void BuildDynamicControls()
     {
-        // Preajustes de EQ
-        EqPresetCombo.Items.Clear();
-        foreach (var preset in EqualizerPresets.All)
-        {
-            EqPresetCombo.Items.Add(preset.Name);
-        }
-        EqPresetCombo.Items.Add("Personalizado");
-
         // 10 faders verticales del EQ
         EqBandsHost.Children.Clear();
         for (int i = 0; i < EqualizerSettings.BandCount; i++)
@@ -152,9 +174,9 @@ public partial class MainWindow : Window
                 int db = (int)Math.Round(args.NewValue);
                 _eqLabels[bandIndex].Text = FormatDb(db);
                 _coordinator.UpdateEqualizerBand(bandIndex, db);
-                UpdateEqCurveVisual(_coordinator.ActiveProfile.Equalizer.BandsDb);
+                UpdateEqCurveVisual(_coordinator.GetActiveProfileSnapshot().Equalizer.BandsDb);
                 _syncingUi = true;
-                EqPresetCombo.SelectedItem = "Personalizado";
+                SelectEqPresetComboItem("Personalizado");
                 _syncingUi = false;
             };
 
@@ -179,21 +201,24 @@ public partial class MainWindow : Window
             EqBandsHost.Children.Add(col);
         }
 
-        // Preajustes calibrados LATAM en la pestaña Voces de LOL
+        // Preajustes calibrados en la pestaña Voces de LOL
         LolVoicePresetsHost.Children.Clear();
         _lolVoiceButtons.Clear();
         foreach (var preset in VoiceEffectPresets.All)
         {
             var captured = preset;
-            var stack = new StackPanel { HorizontalAlignment = System.Windows.HorizontalAlignment.Left };
-            stack.Children.Add(new TextBlock { Text = captured.Name, FontSize = 12.5, FontWeight = FontWeights.SemiBold });
-            stack.Children.Add(new TextBlock
+            var titleBlock = new TextBlock { Text = captured.Name, FontSize = 12.5, FontWeight = FontWeights.SemiBold };
+            var subtitleBlock = new TextBlock
             {
                 Text = captured.Subtitle,
                 FontSize = 10,
                 Foreground = (Brush)System.Windows.Application.Current.Resources["TextSecondaryBrush"],
                 Margin = new Thickness(0, 2, 0, 0)
-            });
+            };
+
+            var stack = new StackPanel { HorizontalAlignment = System.Windows.HorizontalAlignment.Left };
+            stack.Children.Add(titleBlock);
+            stack.Children.Add(subtitleBlock);
 
             var btn = new Button
             {
@@ -207,12 +232,13 @@ public partial class MainWindow : Window
             };
             btn.Click += (_, _) => _coordinator.ApplyVoicePreset(captured);
 
-            _lolVoiceButtons.Add((captured, btn));
+            _lolVoiceButtons.Add((captured, btn, titleBlock, subtitleBlock));
             LolVoicePresetsHost.Children.Add(btn);
         }
 
         // Colores rápidos RGB
         ColorSwatchesHost.Children.Clear();
+        _swatchButtons.Clear();
         foreach (var swatch in QuickSwatches)
         {
             var captured = swatch;
@@ -221,7 +247,7 @@ public partial class MainWindow : Window
                 Width = 34,
                 Height = 26,
                 Margin = new Thickness(0, 0, 7, 7),
-                ToolTip = $"{captured.Name} (#{captured.R:X2}{captured.G:X2}{captured.B:X2})",
+                ToolTip = $"{captured.NameEs} (#{captured.R:X2}{captured.G:X2}{captured.B:X2})",
                 Background = new SolidColorBrush(Color.FromRgb(captured.R, captured.G, captured.B)),
                 BorderBrush = new SolidColorBrush(Color.FromArgb(120, 255, 255, 255)),
                 BorderThickness = new Thickness(1),
@@ -229,6 +255,8 @@ public partial class MainWindow : Window
             };
             btn.Click += (_, _) =>
             {
+                _rgbDebounceTimer.Stop();
+                _pendingRgbPush = false;
                 _coordinator.UpdateLighting(l =>
                 {
                     l.Enabled = true;
@@ -237,14 +265,219 @@ public partial class MainWindow : Window
                     l.Blue = captured.B;
                 });
             };
+            _swatchButtons.Add((captured.NameEs, captured.NameEn, captured.R, captured.G, captured.B, btn));
             ColorSwatchesHost.Children.Add(btn);
         }
     }
 
-    private void OnCoordinatorStateChanged() => Dispatcher.BeginInvoke(SyncUiFromState);
+    private void RebuildEqPresetCombo(string lang)
+    {
+        _eqPresetItems.Clear();
+        foreach (var preset in EqualizerPresets.All)
+        {
+            _eqPresetItems.Add(new EqPresetItem(preset.Name, AppStrings.FormatEqPresetName(lang, preset.Name)));
+        }
+
+        _eqPresetItems.Add(new EqPresetItem("Personalizado", AppStrings.FormatEqPresetName(lang, "Personalizado")));
+        EqPresetCombo.ItemsSource = null;
+        EqPresetCombo.ItemsSource = _eqPresetItems;
+    }
+
+    private void SelectEqPresetComboItem(string canonicalName)
+    {
+        var match = _eqPresetItems.FirstOrDefault(x =>
+            string.Equals(x.CanonicalName, canonicalName, StringComparison.OrdinalIgnoreCase))
+            ?? _eqPresetItems.LastOrDefault();
+        EqPresetCombo.SelectedItem = match;
+    }
+
+    private void ApplyLanguage(string lang)
+    {
+        string S(string key) => AppStrings.Get(lang, key);
+        bool en = lang == "en";
+
+        AppSubtitleText.Text = S("AppSubtitle");
+        NewProfileBtn.Content = S("BtnNewProfile");
+        RenameProfileBtn.Content = S("BtnRenameProfile");
+        DeleteProfileBtn.Content = S("BtnDeleteProfile");
+        ResetProfileBtn.Content = S("BtnResetProfile");
+
+        NavSectionsLabel.Text = S("NavSections");
+        NavAudio.Content = S("NavAudio");
+        NavMic.Content = S("NavMic");
+        NavLolVoices.Content = S("NavLolVoices");
+        NavRgb.Content = S("NavRgb");
+        NavSystem.Content = S("NavSystem");
+        QuickActionsLabel.Text = S("QuickActions");
+        ReapplyNowBtn.Content = S("BtnReapplyProfile");
+        HideToTrayBtn.Content = S("BtnHideToTray");
+
+        MasterOutputTitleText.Text = S("MasterOutputTitle");
+        LinkChannelsCheck.Content = S("ToggleLinkLR");
+        SpeakerMuteCheck.Content = S("ToggleMuteAudio");
+        MasterOutputDescText.Text = S("MasterOutputDesc");
+        MasterSliderTitleText.Text = S("LabelMaster");
+        LeftSliderTitleText.Text = S("LabelLeft");
+        RightSliderTitleText.Text = S("LabelRight");
+
+        Surround71TitleText.Text = S("Surround71Title");
+        Surround71DescText.Text = S("Surround71Desc");
+        Surround71Check.Content = S("ToggleSurround71");
+
+        EqTitleText.Text = S("EqTitle");
+        EqEnableCheck.Content = S("ToggleActive");
+        EqPresetTitleText.Text = S("LabelPreset");
+        EqFlatBtn.Content = S("BtnEqFlat");
+        RebuildEqPresetCombo(lang);
+
+        XearSuiteTitleText.Text = S("XearSuiteTitle");
+        XearSuiteBadgeText.Text = S("BadgeUnlockedSuite");
+        string unlocked = S("BadgeUnlocked");
+        UnlockedBadge1Text.Text = unlocked;
+        UnlockedBadge2Text.Text = unlocked;
+        UnlockedBadge3Text.Text = unlocked;
+        UnlockedBadge4Text.Text = unlocked;
+        UnlockedBadge5Text.Text = unlocked;
+        EncBadgeText.Text = S("BadgeUnlockedStrength");
+
+        DynBassDescText.Text = S("DynBassDesc");
+        DynBassLevelTitleText.Text = S("LabelBassLevel");
+        DynBassCutoffTitleText.Text = S("LabelCutoff");
+        DynBassModeTitleText.Text = S("LabelOutputMode");
+        DynBassHeadphoneRadio.Content = S("RadioHeadphones");
+        DynBassSpeakerRadio.Content = S("RadioSpeakers");
+
+        SurrMaxDescText.Text = S("SurrMaxDesc");
+        SurrRoomTitleText.Text = S("LabelRoomSize");
+        SurrRoomSmallRadio.Content = S("RadioRoomSmall");
+        SurrRoomMedRadio.Content = S("RadioRoomMed");
+        SurrRoomLargeRadio.Content = S("RadioRoomLarge");
+        SurrModeTitleText.Text = S("LabelContent");
+        SurrModeMusicRadio.Content = S("RadioMusicGaming");
+        SurrModeMovieRadio.Content = S("RadioMovie");
+
+        AudioBrilliantDescText.Text = S("AudioBrilliantDesc");
+        AudioBrilliantTitleText.Text = S("LabelDetailLevel");
+
+        SmartVolDescText.Text = S("SmartVolDesc");
+        SmartVolLevelTitleText.Text = S("LabelLevel");
+        SmartVolModeTitleText.Text = S("LabelReference");
+        SmartVolMusicRadio.Content = S("RadioMusic");
+        SmartVolSpeechRadio.Content = S("RadioSpeech");
+
+        VoiceClarityDescText.Text = S("VoiceClarityDesc");
+        VoiceClarityLevelTitleText.Text = S("LabelIntensity");
+        VoiceClarityNoiseTitleText.Text = S("LabelReduction");
+
+        VoipBannerTitleText.Text = S("VoipBannerTitle");
+        VoipBannerDescText.Text = S("VoipBannerDesc");
+        BannerRepairVoipBtn.Content = S("BtnRepairVoip");
+        BannerRestartAudioBtn.Content = S("BtnRestartAudioShort");
+
+        MicCardTitleText.Text = S("MicCardTitle");
+        MicMuteCheck.Content = S("ToggleMuteMic");
+        MicGainTitleText.Text = S("LabelGain");
+        MicLevelTitleText.Text = S("LabelLiveLevel");
+        ListenMicCheck.Content = S("ToggleListenMic");
+        ListenMicHintText.Text = S("ListenMicHint");
+
+        MagicVoiceTitleText.Text = S("MagicVoiceTitle");
+        MagicVoiceCheck.Content = S("ToggleMagicVoice");
+        MagicVoiceDescText.Text = S("MagicVoiceDesc");
+        MagicMonsterRadio.Content = AppStrings.FormatMagicMode(lang, MagicVoiceMode.Monster);
+        MagicCartoonRadio.Content = AppStrings.FormatMagicMode(lang, MagicVoiceMode.Cartoon);
+        MagicMaleRadio.Content = AppStrings.FormatMagicMode(lang, MagicVoiceMode.Male);
+        MagicFemaleRadio.Content = AppStrings.FormatMagicMode(lang, MagicVoiceMode.Female);
+        LolBannerTitleText.Text = S("LolBannerTitle");
+        LolBannerDescText.Text = S("LolBannerDesc");
+        OpenLolVoicesBtn.Content = S("BtnOpenLolVoices");
+
+        EncDescText.Text = S("EncDesc");
+        EncIntensityTitleText.Text = S("LabelIntensity");
+        EncSelfCalibCheck.Content = S("ToggleEncSelfCalib");
+
+        MicEchoTitleText.Text = S("MicEchoTitle");
+        MicEchoDescText.Text = S("MicEchoDesc");
+        MicEchoDepthTitleText.Text = S("LabelDepth");
+
+        LolTitleText.Text = S("LolTitle");
+        LolBadgeText.Text = S("LolBadge");
+        LolListenMicCheck.Content = S("ToggleLolListenMic");
+        ResetNaturalVoiceBtn.Content = S("BtnResetNaturalVoice");
+        LolDescText.Text = S("LolDesc");
+        LolFineTuneTitleText.Text = S("LolFineTuneTitle");
+        LolEchoTitleText.Text = S("LolEchoLabel");
+        LolEncTitleText.Text = S("LolEncLabel");
+        LolGainTitleText.Text = S("LolGainLabel");
+
+        foreach (var (preset, btn, titleBlock, subtitleBlock) in _lolVoiceButtons)
+        {
+            var (name, subtitle, note) = AppStrings.FormatVoicePreset(lang, preset);
+            titleBlock.Text = name;
+            subtitleBlock.Text = subtitle;
+            btn.ToolTip = note;
+        }
+
+        RgbTitleText.Text = S("RgbTitle");
+        LedPowerCheck.Content = S("ToggleLedPower");
+        LedModeTitleText.Text = S("LabelAnimationMode");
+        LedConstantRadio.Content = S("RadioLedConstant");
+        LedStreamingRadio.Content = S("RadioLedStreaming");
+        LedBreathingRadio.Content = S("RadioLedBreathing");
+        LedNeonRadio.Content = S("RadioLedNeon");
+        LedRhythmRadio.Content = S("RadioLedRhythm");
+        LedRedTitleText.Text = S("LabelRed");
+        LedGreenTitleText.Text = S("LabelGreen");
+        LedBlueTitleText.Text = S("LabelBlue");
+        LedBrightnessTitleText.Text = S("LabelBrightness");
+        LedSpeedTitleText.Text = S("LabelSpeed");
+        QuickColorsTitleText.Text = S("LabelQuickColors");
+
+        foreach (var (nameEs, nameEn, r, g, b, btn) in _swatchButtons)
+        {
+            btn.ToolTip = $"{(en ? nameEn : nameEs)} (#{r:X2}{g:X2}{b:X2})";
+        }
+
+        SystemStartupTitleText.Text = S("SystemStartupTitle");
+        SystemLanguageLabelText.Text = S("LabelLanguage");
+        StartWithWindowsCheck.Content = S("ToggleStartWithWindows");
+        MinimizeToTrayCheck.Content = S("ToggleMinimizeToTray");
+        AutoApplyConnectCheck.Content = S("ToggleAutoApply");
+        SyncButtonsCheck.Content = S("ToggleSyncButtons");
+        DisableLegacyBtn.Content = S("BtnDisableLegacy");
+
+        SystemVoipTitleText.Text = S("SystemVoipTitle");
+        SystemVoipDescText.Text = S("SystemVoipDesc");
+        RepairCaptureApoBtn.Content = S("BtnRepairVoip");
+        RestartAudioBtn.Content = S("BtnRestartAudioFull");
+        RestoreCaptureApoBtn.Content = S("BtnRestoreBackup");
+
+        DiagTitleText.Text = S("DiagTitle");
+        OpenConfigFolderBtn.Content = S("BtnOpenConfigFolder");
+        RefreshHardwareBtn.Content = S("BtnRefreshHardware");
+        RunProbeBtn.Content = S("BtnRunProbe");
+
+        _appliedLanguage = lang;
+        _systemTabDirty = true;
+    }
+
+    private void OnCoordinatorStateChanged() => Dispatcher.BeginInvoke(() =>
+    {
+        if (_isClosing || !IsVisible)
+        {
+            return;
+        }
+
+        SyncUiFromState();
+    });
 
     private void OnActivityLogged(string entry) => Dispatcher.BeginInvoke(() =>
     {
+        if (_isClosing)
+        {
+            return;
+        }
+
         ActivityLogBox.AppendText(entry + Environment.NewLine);
         ActivityLogBox.ScrollToEnd();
     });
@@ -255,24 +488,71 @@ public partial class MainWindow : Window
         try
         {
             var cfg = _coordinator.Config;
-            var p = _coordinator.ActiveProfile;
+            string lang = _coordinator.Language;
+            bool en = lang == "en";
+
+            if (!string.Equals(lang, _appliedLanguage, StringComparison.OrdinalIgnoreCase))
+            {
+                ApplyLanguage(lang);
+            }
+
+            HeaderLangEsRadio.IsChecked = !en;
+            HeaderLangEnRadio.IsChecked = en;
+            SysLangEsRadio.IsChecked = !en;
+            SysLangEnRadio.IsChecked = en;
+
+            var p = _coordinator.GetActiveProfileSnapshot();
+            var profileNames = _coordinator.GetProfileNames();
             var conn = _coordinator.Connection;
 
-            // Indicadores de conexión en cabecera
-            SetBadge(BadgeAudio, BadgeAudioText, conn.RenderConnected ? "AUDIO OK" : "AUDIO OFF", conn.RenderConnected);
-            SetBadge(BadgeMic, BadgeMicText, conn.CaptureConnected ? "MIC OK" : "MIC OFF", conn.CaptureConnected);
-            SetBadge(BadgeHid, BadgeHidText, conn.HidConnected ? "LED HID OK" : "LED OFF", conn.HidConnected);
+            // Indicadores de conexión y silencio en cabecera (visibles desde cualquier pestaña)
+            if (!conn.RenderConnected)
+            {
+                SetBadge(BadgeAudio, BadgeAudioText, AppStrings.Get(lang, "BadgeAudioOff"), BadgeTone.Off);
+            }
+            else if (p.Speaker.Muted)
+            {
+                SetBadge(BadgeAudio, BadgeAudioText, AppStrings.Get(lang, "BadgeAudioMuted"), BadgeTone.Warn);
+            }
+            else
+            {
+                SetBadge(BadgeAudio, BadgeAudioText, AppStrings.Get(lang, "BadgeAudioOk"), BadgeTone.Ok);
+            }
+
+            if (!conn.CaptureConnected)
+            {
+                SetBadge(BadgeMic, BadgeMicText, AppStrings.Get(lang, "BadgeMicOff"), BadgeTone.Off);
+            }
+            else if (p.Microphone.Muted)
+            {
+                SetBadge(BadgeMic, BadgeMicText, AppStrings.Get(lang, "BadgeMicMuted"), BadgeTone.Alert);
+            }
+            else
+            {
+                SetBadge(BadgeMic, BadgeMicText, AppStrings.Get(lang, "BadgeMicOk"), BadgeTone.Ok);
+            }
+
+            SetBadge(
+                BadgeHid,
+                BadgeHidText,
+                conn.HidConnected ? AppStrings.Get(lang, "BadgeHidOk") : AppStrings.Get(lang, "BadgeHidOff"),
+                conn.HidConnected ? BadgeTone.Ok : BadgeTone.Off);
 
             bool voipReady = conn.CaptureVoipPlan?.IsVoipReady == true;
-            BadgeVoipBtn.Content = voipReady ? "APO VoIP OK" : "REPARAR VoIP";
+            BadgeVoipBtn.Content = voipReady ? AppStrings.Get(lang, "BadgeVoipOk") : AppStrings.Get(lang, "BadgeVoipFix");
             BadgeVoipBtn.Background = new SolidColorBrush(voipReady ? Color.FromRgb(22, 101, 52) : Color.FromRgb(180, 83, 9));
             BadgeVoipBtn.BorderBrush = new SolidColorBrush(voipReady ? Color.FromRgb(34, 197, 94) : Color.FromRgb(245, 158, 11));
             VoipWarningBanner.Visibility = conn.CaptureConnected && !voipReady ? Visibility.Visible : Visibility.Collapsed;
 
-            // Botones rápidos de perfil (Default / CS2) + selector desplegable
-            RebuildQuickProfilePills(cfg, p.Name);
-            ProfileCombo.ItemsSource = cfg.Profiles.Select(x => x.Name).ToList();
-            ProfileCombo.SelectedItem = p.Name;
+            // Botones rápidos de perfil (Default / CS2) + selector desplegable (solo reconstruir si cambió)
+            string profileSignature = $"{p.Name}|{string.Join("\u001F", profileNames)}";
+            if (!string.Equals(profileSignature, _lastProfileSignature, StringComparison.Ordinal))
+            {
+                _lastProfileSignature = profileSignature;
+                RebuildQuickProfilePills(profileNames, p.Name);
+                ProfileCombo.ItemsSource = profileNames;
+                ProfileCombo.SelectedItem = p.Name;
+            }
 
             // Salida maestra y 7.1
             LinkChannelsCheck.IsChecked = p.Speaker.LinkChannels;
@@ -288,9 +568,7 @@ public partial class MainWindow : Window
 
             // Ecualizador
             EqEnableCheck.IsChecked = p.Equalizer.Enabled;
-            EqPresetCombo.SelectedItem = EqPresetCombo.Items.Contains(p.Equalizer.PresetName)
-                ? p.Equalizer.PresetName
-                : "Personalizado";
+            SelectEqPresetComboItem(p.Equalizer.PresetName);
             for (int i = 0; i < EqualizerSettings.BandCount; i++)
             {
                 _eqSliders[i].Value = p.Equalizer.BandsDb[i];
@@ -330,15 +608,23 @@ public partial class MainWindow : Window
             VoiceClarityNoiseSlider.Value = p.XearRender.VoiceClarityNoiseSuppressionDb;
             VoiceClarityNoiseLabel.Text = $"{p.XearRender.VoiceClarityNoiseSuppressionDb} dB";
 
-            // Micrófono y Voz
+            // Micrófono, Escucha en vivo y Retorno
             MicMuteCheck.IsChecked = p.Microphone.Muted;
             MicVolSlider.Value = p.Microphone.Volume;
             MicVolLabel.Text = $"{p.Microphone.Volume}%";
+
+            bool canListen = conn.RenderConnected && conn.CaptureConnected;
+            bool listenActive = _coordinator.IsMicMonitorActive;
+            ListenMicCheck.IsEnabled = canListen || listenActive;
+            ListenMicCheck.IsChecked = listenActive;
+            LolListenMicCheck.IsEnabled = canListen || listenActive;
+            LolListenMicCheck.IsChecked = listenActive;
+
             SidetoneRow.IsEnabled = conn.HasSidetoneControl;
             SidetoneCheck.IsChecked = p.Microphone.SidetoneEnabled;
             SidetoneCheck.Content = conn.HasSidetoneControl
-                ? "Retorno por hardware (sin latencia)"
-                : "Retorno por hardware (no expuesto por el driver)";
+                ? AppStrings.Get(lang, "ToggleSidetoneAvailable")
+                : AppStrings.Get(lang, "ToggleSidetoneUnavailable");
             SidetoneSlider.Value = p.Microphone.SidetoneVolume;
             SidetoneLabel.Text = $"{p.Microphone.SidetoneVolume}%";
 
@@ -358,7 +644,7 @@ public partial class MainWindow : Window
             MicEchoLabel.Text = FormatDb(p.Microphone.MicEchoLevelDb);
 
             // Pestaña Voces de LOL
-            SyncLolVoicesUi(p.Microphone);
+            SyncLolVoicesUi(p.Microphone, lang);
 
             // Iluminación RGB
             LedPowerCheck.IsChecked = p.Lighting.Enabled;
@@ -379,46 +665,50 @@ public partial class MainWindow : Window
             LedSpeedSlider.Value = p.Lighting.Speed;
             LedSpeedLabel.Text = $"{p.Lighting.Speed} / 10";
 
-            UpdateLightingPreviewVisuals(p);
+            UpdateLightingPreviewVisuals(p, lang);
 
-            // Sistema y Diagnóstico
-            StartWithWindowsCheck.IsChecked = _coordinator.IsStartupEnabled();
+            // Sistema y Diagnóstico (solo consultar registro/disco al abrir la pestaña o tras acción de sistema)
             MinimizeToTrayCheck.IsChecked = cfg.MinimizeToTrayOnClose;
             AutoApplyConnectCheck.IsChecked = cfg.AutoApplyOnConnect;
             SyncButtonsCheck.IsChecked = cfg.SyncHardwareButtons;
 
-            bool legacyExists = _coordinator.HasLegacyPatriotAutostart();
-            LegacyAutostartStatus.Text = legacyExists
-                ? "Detectado: Startup\\Patriot Viper V380.lnk (abre la ventana vieja al iniciar sesión)."
-                : "Limpio: El inicio automático antiguo de Patriot Viper V380 está desactivado.";
-            DisableLegacyBtn.IsEnabled = legacyExists;
+            if (_systemTabDirty || PanelSystem.Visibility == Visibility.Visible)
+            {
+                _systemTabDirty = false;
+                StartWithWindowsCheck.IsChecked = _coordinator.IsStartupEnabled();
+
+                bool legacyExists = _coordinator.HasLegacyPatriotAutostart();
+                LegacyAutostartStatus.Text = legacyExists
+                    ? AppStrings.Get(lang, "LegacyDetected")
+                    : AppStrings.Get(lang, "LegacyClean");
+                DisableLegacyBtn.IsEnabled = legacyExists;
+
+                RestoreCaptureApoBtn.IsEnabled = !_systemActionBusy && _coordinator.HasCaptureApoBackup();
+            }
 
             if (conn.CaptureVoipPlan is not null)
             {
                 VoipRepairStatusText.Text = conn.CaptureVoipPlan.IsVoipReady
-                    ? $"Correcto: {conn.CaptureVoipPlan.CurrentModes.Count} modos activos (COMMUNICATIONS habilitado). Si acabas de reparar, pulsa 'Reiniciar Audio de Windows'."
-                    : $"Requiere reparación: {conn.CaptureVoipPlan.CurrentModes.Count} activo(s), faltan {conn.CaptureVoipPlan.MissingModes.Count} modos VoIP (COMMUNICATIONS/SPEECH/MEDIA).";
+                    ? (en
+                        ? $"Ready: {conn.CaptureVoipPlan.CurrentModes.Count} active modes (COMMUNICATIONS enabled). If you just repaired, click 'Restart Windows Audio'."
+                        : $"Correcto: {conn.CaptureVoipPlan.CurrentModes.Count} modos activos (COMMUNICATIONS habilitado). Si acabas de reparar, pulsa 'Reiniciar Audio de Windows'.")
+                    : (en
+                        ? $"Repair required: {conn.CaptureVoipPlan.CurrentModes.Count} active, missing {conn.CaptureVoipPlan.MissingModes.Count} VoIP modes (COMMUNICATIONS/SPEECH/MEDIA)."
+                        : $"Requiere reparación: {conn.CaptureVoipPlan.CurrentModes.Count} activo(s), faltan {conn.CaptureVoipPlan.MissingModes.Count} modos VoIP (COMMUNICATIONS/SPEECH/MEDIA).");
             }
             else
             {
-                VoipRepairStatusText.Text = "Conecta el micrófono Viper V380 para inspeccionar los modos del APO de captura.";
+                VoipRepairStatusText.Text = AppStrings.Get(lang, "VoipConnectMic");
             }
 
-            RestoreCaptureApoBtn.IsEnabled = _coordinator.HasCaptureApoBackup();
-
+            string disc = AppStrings.Get(lang, "Disconnected");
             var caps = conn.Capabilities;
             TelemetryText.Text =
-                $"Salida  : {(conn.RenderConnected ? $"{conn.RenderEndpoint!.FriendlyName} ({conn.RenderEndpoint.Id})" : "Desconectado")}\n" +
-                $"Captura : {(conn.CaptureConnected ? $"{conn.CaptureEndpoint!.FriendlyName} ({conn.CaptureEndpoint.Id})" : "Desconectado")}\n" +
-                $"LED HID : {(conn.HidConnected ? conn.HidDevicePath : "Desconectado")}\n" +
-                $"Máscara : 0x{caps.RawMask:X8} [EQ={B(caps.Equalizer)} SurrMax={B(caps.SurroundMax)} ENC={B(caps.Enc)} Magic={B(caps.MagicVoice)} Eco={B(caps.MicEcho)} VC={B(caps.VoiceClarity)} DynBass={B(caps.DynamicBass)} SmartVol={B(caps.SmartVolume)} Brilliant={B(caps.AudioBrilliant)}]\n" +
-                $"Archivo : {_coordinator.ConfigFilePath}";
-
-            if (string.IsNullOrEmpty(ActivityLogBox.Text))
-            {
-                ActivityLogBox.Text = string.Join(Environment.NewLine, _coordinator.GetActivityLog()) + Environment.NewLine;
-                ActivityLogBox.ScrollToEnd();
-            }
+                $"{AppStrings.Get(lang, "TelemetryRender")} : {(conn.RenderConnected ? $"{conn.RenderEndpoint!.FriendlyName} ({conn.RenderEndpoint.Id})" : disc)}\n" +
+                $"{AppStrings.Get(lang, "TelemetryCapture")} : {(conn.CaptureConnected ? $"{conn.CaptureEndpoint!.FriendlyName} ({conn.CaptureEndpoint.Id})" : disc)}\n" +
+                $"{AppStrings.Get(lang, "TelemetryHid")} : {(conn.HidConnected ? conn.HidDevicePath : disc)}\n" +
+                $"{AppStrings.Get(lang, "TelemetryMask")} : 0x{caps.RawMask:X8} [EQ={B(caps.Equalizer)} SurrMax={B(caps.SurroundMax)} ENC={B(caps.Enc)} Magic={B(caps.MagicVoice)} Echo={B(caps.MicEcho)} VC={B(caps.VoiceClarity)} DynBass={B(caps.DynamicBass)} SmartVol={B(caps.SmartVolume)} Brilliant={B(caps.AudioBrilliant)}]\n" +
+                $"{AppStrings.Get(lang, "TelemetryFile")} : {_coordinator.ConfigFilePath}";
         }
         finally
         {
@@ -426,27 +716,27 @@ public partial class MainWindow : Window
         }
     }
 
-    private void RebuildQuickProfilePills(AppConfig cfg, string activeName)
+    private void RebuildQuickProfilePills(IReadOnlyList<string> profileNames, string activeName)
     {
         QuickProfilePillsHost.Children.Clear();
-        foreach (var profile in cfg.Profiles.Take(3))
+        foreach (string target in profileNames.Take(3))
         {
-            string target = profile.Name;
             bool isActive = string.Equals(target, activeName, StringComparison.OrdinalIgnoreCase);
             var btn = new Button
             {
                 Content = target,
                 Style = (Style)System.Windows.Application.Current.Resources[isActive ? "AccentButton" : "ModernButton"],
                 Margin = new Thickness(0, 0, 5, 0),
-                Padding = new Thickness(11, 5, 11, 5)
+                Padding = new Thickness(10, 5, 10, 5)
             };
             btn.Click += (_, _) => _coordinator.SwitchProfile(target);
             QuickProfilePillsHost.Children.Add(btn);
         }
     }
 
-    private void SyncLolVoicesUi(MicrophoneSettings mic)
+    private void SyncLolVoicesUi(MicrophoneSettings mic, string lang)
     {
+        bool en = lang == "en";
         LolEchoCheck.IsChecked = mic.MicEchoEnabled;
         LolEchoSlider.Value = mic.MicEchoLevelDb;
         LolEchoLabel.Text = FormatDb(mic.MicEchoLevelDb);
@@ -462,7 +752,7 @@ public partial class MainWindow : Window
         var normalBg = (Brush)System.Windows.Application.Current.Resources["BgHoverBrush"];
 
         VoiceEffectPreset? matched = null;
-        foreach (var (preset, btn) in _lolVoiceButtons)
+        foreach (var (preset, btn, _, _) in _lolVoiceButtons)
         {
             bool isMatch =
                 preset.MagicEnabled == mic.MagicVoiceEnabled &&
@@ -479,31 +769,31 @@ public partial class MainWindow : Window
             btn.Background = isMatch ? accentBg : normalBg;
         }
 
-        string magicText = mic.MagicVoiceEnabled ? FormatMagicMode(mic.MagicVoiceMode) : "Apagado";
-        string echoText = mic.MicEchoEnabled ? FormatDb(mic.MicEchoLevelDb) : "Apagado";
-        string encText = mic.EncEnabled ? $"{mic.EncStrengthDb} dB" : "Apagado";
+        string off = AppStrings.Get(lang, "Off");
+        string magicText = mic.MagicVoiceEnabled ? AppStrings.FormatMagicMode(lang, mic.MagicVoiceMode) : off;
+        string echoText = mic.MicEchoEnabled ? FormatDb(mic.MicEchoLevelDb) : off;
+        string encText = mic.EncEnabled ? $"{mic.EncStrengthDb} dB" : off;
 
-        LolSelectedVoiceTitle.Text = matched is not null
-            ? $"Perfil activo: {matched.Name}"
-            : "Perfil activo: Ajuste personalizado";
-        LolSelectedVoiceNote.Text = matched is not null
-            ? matched.LatamProfileNote
-            : "Combinación personalizada activa en el APO de captura del Viper V380.";
-        LolSelectedVoiceParams.Text = $"Magic Voice: {magicText} | Eco: {echoText} | ENC: {encText} | Ganancia Mic: {mic.Volume}%";
+        if (matched is not null)
+        {
+            var (displayName, _, displayNote) = AppStrings.FormatVoicePreset(lang, matched);
+            LolSelectedVoiceTitle.Text = $"{AppStrings.Get(lang, "LolActiveProfilePrefix")} {displayName}";
+            LolSelectedVoiceNote.Text = displayNote;
+        }
+        else
+        {
+            LolSelectedVoiceTitle.Text = AppStrings.Get(lang, "LolCustomProfileTitle");
+            LolSelectedVoiceNote.Text = AppStrings.Get(lang, "LolCustomProfileNote");
+        }
+
+        LolSelectedVoiceParams.Text = en
+            ? $"Magic Voice: {magicText} | Echo: {echoText} | ENC: {encText} | Mic Gain: {mic.Volume}%"
+            : $"Magic Voice: {magicText} | Eco: {echoText} | ENC: {encText} | Ganancia Mic: {mic.Volume}%";
     }
-
-    private static string FormatMagicMode(MagicVoiceMode mode) => mode switch
-    {
-        MagicVoiceMode.Monster => "Monstruo",
-        MagicVoiceMode.Cartoon => "Caricatura",
-        MagicVoiceMode.Male => "Masculina",
-        MagicVoiceMode.Female => "Femenina",
-        _ => "Monstruo"
-    };
 
     private void OnEqCurveCanvasSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        UpdateEqCurveVisual(_coordinator.ActiveProfile.Equalizer.BandsDb);
+        UpdateEqCurveVisual(_coordinator.GetActiveProfileSnapshot().Equalizer.BandsDb);
     }
 
     private void UpdateEqCurveVisual(int[] bandsDb)
@@ -542,8 +832,9 @@ public partial class MainWindow : Window
         EqCurveFill.Points = fillPoints;
     }
 
-    private void UpdateLightingPreviewVisuals(HeadsetProfile p)
+    private void UpdateLightingPreviewVisuals(HeadsetProfile p, string lang)
     {
+        bool en = lang == "en";
         var l = p.Lighting;
         var previewColor = l.Enabled
             ? Color.FromRgb(
@@ -553,15 +844,20 @@ public partial class MainWindow : Window
             : Color.FromRgb(18, 20, 26);
 
         LedPreviewBox.Background = new SolidColorBrush(previewColor);
-        LedHexLabel.Text = l.Enabled ? $"#{l.Red:X2}{l.Green:X2}{l.Blue:X2}" : "APAGADO";
+        LedHexLabel.Text = l.Enabled ? $"#{l.Red:X2}{l.Green:X2}{l.Blue:X2}" : AppStrings.Get(lang, "LedOffText");
 
         byte hwR = l.Enabled ? ViperHidProtocol.ScaleColorChannel(l.Red, l.Brightness) : (byte)0;
         byte hwG = l.Enabled ? ViperHidProtocol.ScaleColorChannel(l.Green, l.Brightness) : (byte)0;
         byte hwB = l.Enabled ? ViperHidProtocol.ScaleColorChannel(l.Blue, l.Brightness) : (byte)0;
-        LedHardwareByteLabel.Text = $"HW G,B,R: 0x{hwG:X2}, 0x{hwB:X2}, 0x{hwR:X2} | Modo=0x{ViperHidProtocol.MapHardwareMode(l):X2}";
+        LedHardwareByteLabel.Text = en
+            ? $"HW G,B,R: 0x{hwG:X2}, 0x{hwB:X2}, 0x{hwR:X2} | Mode=0x{ViperHidProtocol.MapHardwareMode(l):X2}"
+            : $"HW G,B,R: 0x{hwG:X2}, 0x{hwB:X2}, 0x{hwR:X2} | Modo=0x{ViperHidProtocol.MapHardwareMode(l):X2}";
 
         var f = HardwareStatusFlags.FromProfile(p);
-        LedStatusFlagsLabel.Text = $"Indicadores: VC={B(f.VoiceClarity)} 7.1={B(f.Surround71)} ENC={B(f.Enc)} MV={B(f.MagicVoice)} Mic={(f.MicUnmuted ? "ACTIVO" : "MUDO")}";
+        string micState = f.MicUnmuted ? AppStrings.Get(lang, "On") : AppStrings.Get(lang, "MutedShort");
+        LedStatusFlagsLabel.Text = en
+            ? $"Status flags: VC={B(f.VoiceClarity)} 7.1={B(f.Surround71)} ENC={B(f.Enc)} MV={B(f.MagicVoice)} Mic={micState}"
+            : $"Indicadores: VC={B(f.VoiceClarity)} 7.1={B(f.Surround71)} ENC={B(f.Enc)} MV={B(f.MagicVoice)} Mic={micState}";
     }
 
     private void UpdatePeakMeters()
@@ -573,15 +869,37 @@ public partial class MainWindow : Window
         MeterMic.Value = Math.Pow(Math.Clamp(peaks.Microphone, 0f, 1f), 0.55) * 100.0;
     }
 
-    private static void SetBadge(Border border, TextBlock text, string label, bool ok)
+    private enum BadgeTone { Off, Ok, Warn, Alert }
+
+    private static void SetBadge(Border border, TextBlock text, string label, BadgeTone tone)
     {
         text.Text = label;
-        border.Background = new SolidColorBrush(ok ? Color.FromRgb(20, 83, 45) : Color.FromRgb(51, 65, 85));
-        text.Foreground = new SolidColorBrush(ok ? Color.FromRgb(134, 239, 172) : Color.FromRgb(203, 213, 225));
+        (Color bg, Color fg) = tone switch
+        {
+            BadgeTone.Ok => (Color.FromRgb(20, 83, 45), Color.FromRgb(134, 239, 172)),
+            BadgeTone.Warn => (Color.FromRgb(146, 64, 14), Color.FromRgb(253, 230, 138)),
+            BadgeTone.Alert => (Color.FromRgb(153, 27, 27), Color.FromRgb(254, 202, 202)),
+            _ => (Color.FromRgb(51, 65, 85), Color.FromRgb(203, 213, 225))
+        };
+        border.Background = new SolidColorBrush(bg);
+        text.Foreground = new SolidColorBrush(fg);
     }
 
     private static string FormatDb(int db) => db > 0 ? $"+{db} dB" : $"{db} dB";
     private static string B(bool flag) => flag ? "1" : "0";
+
+    // ==================== IDIOMA ====================
+    private void OnHeaderLanguageChanged(object sender, RoutedEventArgs e)
+    {
+        if (_syncingUi || !IsLoaded) return;
+        _coordinator.SetLanguage(HeaderLangEnRadio.IsChecked == true ? "en" : "es");
+    }
+
+    private void OnSystemLanguageChanged(object sender, RoutedEventArgs e)
+    {
+        if (_syncingUi || !IsLoaded) return;
+        _coordinator.SetLanguage(SysLangEnRadio.IsChecked == true ? "en" : "es");
+    }
 
     // ==================== NAVEGACIÓN ====================
     private void OnNavTabChanged(object sender, RoutedEventArgs e)
@@ -592,12 +910,18 @@ public partial class MainWindow : Window
         PanelLolVoices.Visibility = NavLolVoices.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         PanelRgb.Visibility = NavRgb.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         PanelSystem.Visibility = NavSystem.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+
+        if (NavSystem.IsChecked == true)
+        {
+            _systemTabDirty = true;
+            SyncUiFromState();
+        }
     }
 
     private void OnJumpLolVoicesClick(object sender, RoutedEventArgs e) => NavLolVoices.IsChecked = true;
-
     private void OnQuickJumpSystemClick(object sender, RoutedEventArgs e) => NavSystem.IsChecked = true;
-    private void OnReapplyNowClick(object sender, RoutedEventArgs e) => _coordinator.ApplyActiveProfileToHardware("Reaplicación manual");
+    private void OnReapplyNowClick(object sender, RoutedEventArgs e) =>
+        _coordinator.ApplyActiveProfileToHardware(_coordinator.Language == "en" ? "Manual reapply" : "Reaplicación manual");
     private void OnHideToTrayClick(object sender, RoutedEventArgs e) => Hide();
 
     // ==================== PERFILES ====================
@@ -609,7 +933,8 @@ public partial class MainWindow : Window
 
     private void OnNewProfileClick(object sender, RoutedEventArgs e)
     {
-        string? name = PromptDialog.Show(this, "Nuevo perfil", "Ingresa un nombre para el nuevo perfil (copiado del actual):", "Valorant");
+        string lang = _coordinator.Language;
+        string? name = PromptDialog.Show(this, AppStrings.Get(lang, "DialogNewProfileTitle"), AppStrings.Get(lang, "DialogNewProfilePrompt"), "Valorant");
         if (!string.IsNullOrWhiteSpace(name))
         {
             _coordinator.CreateProfile(name, cloneActive: true);
@@ -618,22 +943,26 @@ public partial class MainWindow : Window
 
     private void OnRenameProfileClick(object sender, RoutedEventArgs e)
     {
-        string? name = PromptDialog.Show(this, "Renombrar perfil", "Ingresa el nuevo nombre del perfil:", _coordinator.ActiveProfile.Name);
+        string lang = _coordinator.Language;
+        string? name = PromptDialog.Show(this, AppStrings.Get(lang, "DialogRenameTitle"), AppStrings.Get(lang, "DialogRenamePrompt"), _coordinator.ActiveProfile.Name);
         if (!string.IsNullOrWhiteSpace(name) && !_coordinator.RenameActiveProfile(name))
         {
-            MessageBox.Show(this, "Ya existe un perfil con ese nombre.", "No se pudo renombrar", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, AppStrings.Get(lang, "DialogRenameDupMsg"), AppStrings.Get(lang, "DialogRenameDupTitle"), MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
     private void OnDeleteProfileClick(object sender, RoutedEventArgs e)
     {
-        if (_coordinator.Config.Profiles.Count <= 1)
+        string lang = _coordinator.Language;
+        if (_coordinator.GetProfileNames().Count <= 1)
         {
-            MessageBox.Show(this, "Debe permanecer al menos un perfil.", "No se puede eliminar", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, AppStrings.Get(lang, "DialogDeleteMinMsg"), AppStrings.Get(lang, "DialogDeleteMinTitle"), MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
-        if (MessageBox.Show(this, $"¿Eliminar el perfil '{_coordinator.ActiveProfile.Name}'?", "Confirmar eliminación", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+        string activeName = _coordinator.ActiveProfile.Name;
+        string msg = lang == "en" ? $"Delete profile '{activeName}'?" : $"¿Eliminar el perfil '{activeName}'?";
+        if (MessageBox.Show(this, msg, AppStrings.Get(lang, "DialogDeleteConfirmTitle"), MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
         {
             _coordinator.DeleteActiveProfile();
         }
@@ -641,7 +970,12 @@ public partial class MainWindow : Window
 
     private void OnResetProfileClick(object sender, RoutedEventArgs e)
     {
-        if (MessageBox.Show(this, $"¿Restablecer '{_coordinator.ActiveProfile.Name}' a su configuración recomendada?", "Restablecer perfil", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+        string lang = _coordinator.Language;
+        string activeName = _coordinator.ActiveProfile.Name;
+        string msg = lang == "en"
+            ? $"Reset '{activeName}' to its recommended defaults?"
+            : $"¿Restablecer '{activeName}' a su configuración recomendada?";
+        if (MessageBox.Show(this, msg, AppStrings.Get(lang, "DialogResetConfirmTitle"), MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
         {
             _coordinator.ResetActiveProfile();
         }
@@ -674,7 +1008,7 @@ public partial class MainWindow : Window
             RightVolLabel.Text = $"{master}%";
             _syncingUi = false;
         }
-        _coordinator.UpdateSpeakerVolume(master, (int)Math.Round(LeftVolSlider.Value), (int)Math.Round(RightVolSlider.Value), link, SpeakerMuteCheck.IsChecked == true);
+        _coordinator.UpdateSpeakerVolume(master, (int)Math.Round(LeftVolSlider.Value), (int)Math.Round(RightVolSlider.Value), link, SpeakerMuteCheck.IsChecked == true, notifyState: false);
     }
 
     private void OnChannelVolumeSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -689,7 +1023,7 @@ public partial class MainWindow : Window
         MasterVolSlider.Value = avg;
         MasterVolLabel.Text = $"{avg}%";
         _syncingUi = false;
-        _coordinator.UpdateSpeakerVolume(avg, left, right, false, SpeakerMuteCheck.IsChecked == true);
+        _coordinator.UpdateSpeakerVolume(avg, left, right, false, SpeakerMuteCheck.IsChecked == true, notifyState: false);
     }
 
     private void OnSurround71Changed(object sender, RoutedEventArgs e)
@@ -701,13 +1035,14 @@ public partial class MainWindow : Window
     private void OnEqEnableChanged(object sender, RoutedEventArgs e)
     {
         if (_syncingUi) return;
-        _coordinator.UpdateEqualizer(EqEnableCheck.IsChecked == true, _coordinator.ActiveProfile.Equalizer.BandsDb, _coordinator.ActiveProfile.Equalizer.PresetName);
+        var eq = _coordinator.GetActiveProfileSnapshot().Equalizer;
+        _coordinator.UpdateEqualizer(EqEnableCheck.IsChecked == true, eq.BandsDb, eq.PresetName);
     }
 
     private void OnEqPresetChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_syncingUi || EqPresetCombo.SelectedItem is not string presetName) return;
-        var preset = EqualizerPresets.All.FirstOrDefault(x => x.Name == presetName);
+        if (_syncingUi || EqPresetCombo.SelectedItem is not EqPresetItem item) return;
+        var preset = EqualizerPresets.All.FirstOrDefault(x => x.Name == item.CanonicalName);
         if (preset is null) return;
 
         _coordinator.UpdateEqualizer(true, preset.BandsDb, preset.Name);
@@ -720,10 +1055,10 @@ public partial class MainWindow : Window
         SyncUiFromState();
     }
 
-    private void OnXearRenderChanged(object sender, RoutedEventArgs e) => PushXearRenderFromUi();
-    private void OnXearRenderSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e) => PushXearRenderFromUi();
+    private void OnXearRenderChanged(object sender, RoutedEventArgs e) => PushXearRenderFromUi(notifyState: true);
+    private void OnXearRenderSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e) => PushXearRenderFromUi(notifyState: false);
 
-    private void PushXearRenderFromUi()
+    private void PushXearRenderFromUi(bool notifyState)
     {
         if (_syncingUi || !IsLoaded) return;
         int dynLevel = (int)Math.Round(DynBassLevelSlider.Value);
@@ -748,7 +1083,7 @@ public partial class MainWindow : Window
         DynamicBassMode bassMode = DynBassSpeakerRadio.IsChecked == true ? DynamicBassMode.Speaker : DynamicBassMode.Headphone;
         SmartVolumeMode svMode = SmartVolSpeechRadio.IsChecked == true ? SmartVolumeMode.Speech : SmartVolumeMode.Music;
 
-        bool prevVc = _coordinator.ActiveProfile.XearRender.VoiceClarityEnabled;
+        bool prevVc = _coordinator.GetActiveProfileSnapshot().XearRender.VoiceClarityEnabled;
         bool nextVc = VoiceClarityCheck.IsChecked == true;
 
         _coordinator.UpdateXearRender(x =>
@@ -768,7 +1103,7 @@ public partial class MainWindow : Window
             x.VoiceClarityEnabled = nextVc;
             x.VoiceClarityLevel = vcLevel;
             x.VoiceClarityNoiseSuppressionDb = vcNoise;
-        }, syncLed: prevVc != nextVc);
+        }, syncLed: prevVc != nextVc, notifyState: notifyState || prevVc != nextVc);
     }
 
     // ==================== MICRÓFONO ====================
@@ -783,24 +1118,50 @@ public partial class MainWindow : Window
         if (_syncingUi) return;
         int vol = (int)Math.Round(e.NewValue);
         MicVolLabel.Text = $"{vol}%";
-        _coordinator.UpdateMicrophoneVolume(vol, MicMuteCheck.IsChecked == true, syncLed: false);
+        _syncingUi = true;
+        LolMicVolSlider.Value = vol;
+        LolMicVolLabel.Text = $"{vol}%";
+        _syncingUi = false;
+        _coordinator.UpdateMicrophoneVolume(vol, MicMuteCheck.IsChecked == true, syncLed: false, notifyState: false);
     }
 
-    private void OnSidetoneChanged(object sender, RoutedEventArgs e) => PushSidetoneFromUi();
-    private void OnSidetoneSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e) => PushSidetoneFromUi();
+    private void OnListenMicChanged(object sender, RoutedEventArgs e)
+    {
+        if (_syncingUi) return;
+        ToggleMicMonitor(ListenMicCheck.IsChecked == true);
+    }
 
-    private void PushSidetoneFromUi()
+    private void OnLolListenMicChanged(object sender, RoutedEventArgs e)
+    {
+        if (_syncingUi) return;
+        ToggleMicMonitor(LolListenMicCheck.IsChecked == true);
+    }
+
+    private void ToggleMicMonitor(bool enable)
+    {
+        var res = _coordinator.SetMicMonitorEnabled(enable);
+        if (!res.Success)
+        {
+            MessageBox.Show(this, res.Message, AppStrings.Get(_coordinator.Language, "DialogMicMonitorTitle"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            SyncUiFromState();
+        }
+    }
+
+    private void OnSidetoneChanged(object sender, RoutedEventArgs e) => PushSidetoneFromUi(notifyState: true);
+    private void OnSidetoneSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e) => PushSidetoneFromUi(notifyState: false);
+
+    private void PushSidetoneFromUi(bool notifyState)
     {
         if (_syncingUi || !IsLoaded) return;
         int vol = (int)Math.Round(SidetoneSlider.Value);
         SidetoneLabel.Text = $"{vol}%";
-        _coordinator.UpdateSidetone(SidetoneCheck.IsChecked == true, vol);
+        _coordinator.UpdateSidetone(SidetoneCheck.IsChecked == true, vol, notifyState: notifyState);
     }
 
-    private void OnMicEffectsChanged(object sender, RoutedEventArgs e) => PushMicEffectsFromUi();
-    private void OnMicEffectsSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e) => PushMicEffectsFromUi();
+    private void OnMicEffectsChanged(object sender, RoutedEventArgs e) => PushMicEffectsFromUi(syncLed: true, notifyState: true);
+    private void OnMicEffectsSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e) => PushMicEffectsFromUi(syncLed: false, notifyState: false);
 
-    private void PushMicEffectsFromUi()
+    private void PushMicEffectsFromUi(bool syncLed, bool notifyState)
     {
         if (_syncingUi || !IsLoaded) return;
 
@@ -823,7 +1184,14 @@ public partial class MainWindow : Window
             m.EncSelfCalibration = EncSelfCalibCheck.IsChecked == true;
             m.MicEchoEnabled = MicEchoCheck.IsChecked == true;
             m.MicEchoLevelDb = echoLevel;
-        }, syncLed: true);
+        }, syncLed: syncLed, notifyState: notifyState);
+
+        if (!notifyState)
+        {
+            _syncingUi = true;
+            SyncLolVoicesUi(_coordinator.GetActiveProfileSnapshot().Microphone, _coordinator.Language);
+            _syncingUi = false;
+        }
     }
 
     // ==================== VOCES DE LOL ====================
@@ -832,10 +1200,10 @@ public partial class MainWindow : Window
         _coordinator.ApplyVoicePreset(VoiceEffectPresets.All[0]);
     }
 
-    private void OnLolFineTuneChanged(object sender, RoutedEventArgs e) => PushLolFineTuneFromUi();
-    private void OnLolFineTuneSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e) => PushLolFineTuneFromUi();
+    private void OnLolFineTuneChanged(object sender, RoutedEventArgs e) => PushLolFineTuneFromUi(syncLed: true, notifyState: true);
+    private void OnLolFineTuneSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e) => PushLolFineTuneFromUi(syncLed: false, notifyState: false);
 
-    private void PushLolFineTuneFromUi()
+    private void PushLolFineTuneFromUi(bool syncLed, bool notifyState)
     {
         if (_syncingUi || !IsLoaded) return;
         int echoDb = (int)Math.Round(LolEchoSlider.Value);
@@ -849,7 +1217,19 @@ public partial class MainWindow : Window
             m.MicEchoLevelDb = echoDb;
             m.EncEnabled = LolEncCheck.IsChecked == true;
             m.EncStrengthDb = encDb;
-        }, syncLed: true);
+        }, syncLed: syncLed, notifyState: notifyState);
+
+        if (!notifyState)
+        {
+            _syncingUi = true;
+            var mic = _coordinator.GetActiveProfileSnapshot().Microphone;
+            EncStrengthSlider.Value = mic.EncStrengthDb;
+            EncStrengthLabel.Text = $"{mic.EncStrengthDb} dB";
+            MicEchoSlider.Value = mic.MicEchoLevelDb;
+            MicEchoLabel.Text = FormatDb(mic.MicEchoLevelDb);
+            SyncLolVoicesUi(mic, _coordinator.Language);
+            _syncingUi = false;
+        }
     }
 
     private void OnLolMicVolSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -857,45 +1237,109 @@ public partial class MainWindow : Window
         if (_syncingUi || !IsLoaded) return;
         int vol = (int)Math.Round(e.NewValue);
         LolMicVolLabel.Text = $"{vol}%";
-        _coordinator.UpdateMicrophoneVolume(vol, _coordinator.ActiveProfile.Microphone.Muted, syncLed: false);
+        _syncingUi = true;
+        MicVolSlider.Value = vol;
+        MicVolLabel.Text = $"{vol}%";
+        _syncingUi = false;
+        var current = _coordinator.GetActiveProfileSnapshot().Microphone;
+        _coordinator.UpdateMicrophoneVolume(vol, current.Muted, syncLed: false, notifyState: false);
+        _syncingUi = true;
+        SyncLolVoicesUi(_coordinator.GetActiveProfileSnapshot().Microphone, _coordinator.Language);
+        _syncingUi = false;
     }
 
     // ==================== ILUMINACIÓN RGB ====================
-    private void OnLightingControlChanged(object sender, RoutedEventArgs e) => PushLightingFromUi();
-    private void OnLightingSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e) => PushLightingFromUi();
-
-    private void PushLightingFromUi()
+    private void OnLightingControlChanged(object sender, RoutedEventArgs e)
     {
         if (_syncingUi || !IsLoaded) return;
+        _rgbDebounceTimer.Stop();
+        _pendingRgbPush = false;
+        PushLightingFromUi(notifyState: true);
+    }
 
+    private void OnLightingSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_syncingUi || !IsLoaded) return;
+        UpdateLightingSliderLabelsAndPreviewOnly();
+        _pendingRgbPush = true;
+        if (!_rgbDebounceTimer.IsEnabled)
+        {
+            _rgbDebounceTimer.Start();
+        }
+    }
+
+    private void FlushPendingRgbPush()
+    {
+        _rgbDebounceTimer.Stop();
+        if (!_pendingRgbPush)
+        {
+            return;
+        }
+
+        _pendingRgbPush = false;
+        PushLightingFromUi(notifyState: false);
+    }
+
+    private LightingSettings ReadLightingFromUi()
+    {
         LightingMode mode = LightingMode.Constant;
         if (LedStreamingRadio.IsChecked == true) mode = LightingMode.Streaming;
         else if (LedBreathingRadio.IsChecked == true) mode = LightingMode.Breathing;
         else if (LedNeonRadio.IsChecked == true) mode = LightingMode.Neon;
         else if (LedRhythmRadio.IsChecked == true) mode = LightingMode.Rhythm;
 
-        byte r = (byte)Math.Round(LedRedSlider.Value);
-        byte g = (byte)Math.Round(LedGreenSlider.Value);
-        byte b = (byte)Math.Round(LedBlueSlider.Value);
-        int brightness = (int)Math.Round(LedBrightnessSlider.Value);
-        int speed = (int)Math.Round(LedSpeedSlider.Value);
+        return new LightingSettings
+        {
+            Enabled = LedPowerCheck.IsChecked == true,
+            Mode = mode,
+            Red = (byte)Math.Round(LedRedSlider.Value),
+            Green = (byte)Math.Round(LedGreenSlider.Value),
+            Blue = (byte)Math.Round(LedBlueSlider.Value),
+            Brightness = (int)Math.Round(LedBrightnessSlider.Value),
+            Speed = (int)Math.Round(LedSpeedSlider.Value)
+        };
+    }
 
-        LedRedLabel.Text = r.ToString();
-        LedGreenLabel.Text = g.ToString();
-        LedBlueLabel.Text = b.ToString();
-        LedBrightnessLabel.Text = $"{brightness} / 10";
-        LedSpeedLabel.Text = $"{speed} / 10";
+    private void UpdateLightingSliderLabelsAndPreviewOnly()
+    {
+        var l = ReadLightingFromUi();
+        LedRedLabel.Text = l.Red.ToString();
+        LedGreenLabel.Text = l.Green.ToString();
+        LedBlueLabel.Text = l.Blue.ToString();
+        LedBrightnessLabel.Text = $"{l.Brightness} / 10";
+        LedSpeedLabel.Text = $"{l.Speed} / 10";
+
+        var previewProfile = _coordinator.GetActiveProfileSnapshot();
+        previewProfile.Lighting = l;
+        UpdateLightingPreviewVisuals(previewProfile, _coordinator.Language);
+    }
+
+    private void PushLightingFromUi(bool notifyState)
+    {
+        if (_syncingUi || !IsLoaded) return;
+        var next = ReadLightingFromUi();
+
+        LedRedLabel.Text = next.Red.ToString();
+        LedGreenLabel.Text = next.Green.ToString();
+        LedBlueLabel.Text = next.Blue.ToString();
+        LedBrightnessLabel.Text = $"{next.Brightness} / 10";
+        LedSpeedLabel.Text = $"{next.Speed} / 10";
 
         _coordinator.UpdateLighting(l =>
         {
-            l.Enabled = LedPowerCheck.IsChecked == true;
-            l.Mode = mode;
-            l.Red = r;
-            l.Green = g;
-            l.Blue = b;
-            l.Brightness = brightness;
-            l.Speed = speed;
-        });
+            l.Enabled = next.Enabled;
+            l.Mode = next.Mode;
+            l.Red = next.Red;
+            l.Green = next.Green;
+            l.Blue = next.Blue;
+            l.Brightness = next.Brightness;
+            l.Speed = next.Speed;
+        }, notifyState: notifyState);
+
+        if (!notifyState)
+        {
+            UpdateLightingPreviewVisuals(_coordinator.GetActiveProfileSnapshot(), _coordinator.Language);
+        }
     }
 
     // ==================== SISTEMA Y DIAGNÓSTICO ====================
@@ -906,9 +1350,10 @@ public partial class MainWindow : Window
         if (string.IsNullOrWhiteSpace(exePath)) return;
 
         var res = _coordinator.SetStartupEnabled(StartWithWindowsCheck.IsChecked == true, exePath);
+        _systemTabDirty = true;
         if (!res.Success)
         {
-            MessageBox.Show(this, res.Message, "Inicio con Windows", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, res.Message, AppStrings.Get(_coordinator.Language, "DialogStartupTitle"), MessageBoxButton.OK, MessageBoxImage.Warning);
             SyncUiFromState();
         }
     }
@@ -926,35 +1371,94 @@ public partial class MainWindow : Window
 
     private void OnDisableLegacyAutostartClick(object sender, RoutedEventArgs e)
     {
+        _systemTabDirty = true;
         var res = _coordinator.DisableLegacyPatriotAutostart();
-        MessageBox.Show(this, res.Message, "Limpieza de inicio antiguo", MessageBoxButton.OK, res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        MessageBox.Show(this, res.Message, AppStrings.Get(_coordinator.Language, "DialogLegacyTitle"), MessageBoxButton.OK, res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
     }
 
-    private void OnRepairCaptureApoClick(object sender, RoutedEventArgs e)
+    private void SetSystemElevatedButtonsBusy(bool busy)
     {
-        string? exePath = Environment.ProcessPath;
-        if (string.IsNullOrWhiteSpace(exePath)) return;
-
-        var res = _coordinator.RunElevatedCaptureApoRepair(exePath, restore: false);
-        MessageBox.Show(this, res.Message, "Reparación de APO VoIP", MessageBoxButton.OK, res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        _systemActionBusy = busy;
+        RepairCaptureApoBtn.IsEnabled = !busy;
+        RestartAudioBtn.IsEnabled = !busy;
+        BannerRepairVoipBtn.IsEnabled = !busy;
+        BannerRestartAudioBtn.IsEnabled = !busy;
+        RestoreCaptureApoBtn.IsEnabled = !busy && _coordinator.HasCaptureApoBackup();
     }
 
-    private void OnRestoreCaptureApoClick(object sender, RoutedEventArgs e)
+    private async void OnRepairCaptureApoClick(object sender, RoutedEventArgs e)
     {
         string? exePath = Environment.ProcessPath;
-        if (string.IsNullOrWhiteSpace(exePath)) return;
+        if (string.IsNullOrWhiteSpace(exePath) || _systemActionBusy) return;
 
-        var res = _coordinator.RunElevatedCaptureApoRepair(exePath, restore: true);
-        MessageBox.Show(this, res.Message, "Restaurar respaldo APO", MessageBoxButton.OK, res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        SetSystemElevatedButtonsBusy(true);
+        try
+        {
+            var res = await Task.Run(() => _coordinator.RunElevatedCaptureApoRepair(exePath, restore: false));
+            _systemTabDirty = true;
+            if (!_isClosing)
+            {
+                SyncUiFromState();
+                MessageBox.Show(this, res.Message, AppStrings.Get(_coordinator.Language, "DialogRepairTitle"), MessageBoxButton.OK, res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            }
+        }
+        finally
+        {
+            if (!_isClosing)
+            {
+                SetSystemElevatedButtonsBusy(false);
+            }
+        }
     }
 
-    private void OnRestartAudioClick(object sender, RoutedEventArgs e)
+    private async void OnRestoreCaptureApoClick(object sender, RoutedEventArgs e)
     {
         string? exePath = Environment.ProcessPath;
-        if (string.IsNullOrWhiteSpace(exePath)) return;
+        if (string.IsNullOrWhiteSpace(exePath) || _systemActionBusy) return;
 
-        var res = _coordinator.RestartWindowsAudioElevated(exePath);
-        MessageBox.Show(this, res.Message, "Reinicio de Audio de Windows", MessageBoxButton.OK, res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        SetSystemElevatedButtonsBusy(true);
+        try
+        {
+            var res = await Task.Run(() => _coordinator.RunElevatedCaptureApoRepair(exePath, restore: true));
+            _systemTabDirty = true;
+            if (!_isClosing)
+            {
+                SyncUiFromState();
+                MessageBox.Show(this, res.Message, AppStrings.Get(_coordinator.Language, "DialogRestoreTitle"), MessageBoxButton.OK, res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            }
+        }
+        finally
+        {
+            if (!_isClosing)
+            {
+                SetSystemElevatedButtonsBusy(false);
+            }
+        }
+    }
+
+    private async void OnRestartAudioClick(object sender, RoutedEventArgs e)
+    {
+        string? exePath = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(exePath) || _systemActionBusy) return;
+
+        SetSystemElevatedButtonsBusy(true);
+        try
+        {
+            var res = await Task.Run(() => _coordinator.RestartWindowsAudioElevated(exePath));
+            _systemTabDirty = true;
+            if (!_isClosing)
+            {
+                SyncUiFromState();
+                MessageBox.Show(this, res.Message, AppStrings.Get(_coordinator.Language, "DialogRestartAudioTitle"), MessageBoxButton.OK, res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            }
+        }
+        finally
+        {
+            if (!_isClosing)
+            {
+                SetSystemElevatedButtonsBusy(false);
+            }
+        }
     }
 
     private void OnOpenConfigFolderClick(object sender, RoutedEventArgs e)
@@ -967,12 +1471,16 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnRefreshHardwareClick(object sender, RoutedEventArgs e) => _coordinator.RefreshConnection();
+    private void OnRefreshHardwareClick(object sender, RoutedEventArgs e)
+    {
+        _systemTabDirty = true;
+        _coordinator.RefreshConnection();
+    }
 
     private void OnRunProbeClick(object sender, RoutedEventArgs e)
     {
         var report = _coordinator.RunLiveProbe();
-        MessageBox.Show(this, report.Summary, "Prueba de hardware en vivo (no destructiva)", MessageBoxButton.OK,
+        MessageBox.Show(this, report.Summary, AppStrings.Get(_coordinator.Language, "DialogProbeTitle"), MessageBoxButton.OK,
             report.WriteReadbackVerified ? MessageBoxImage.Information : MessageBoxImage.Warning);
     }
 }

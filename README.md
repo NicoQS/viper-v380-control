@@ -31,15 +31,18 @@ Inspecting `VIPER380.sys` (feature bitmask `0x003E1084`) and its `GlobalTopo` ke
 Plus full working implementations of:
 - **7.1 Virtual Surround** (`IKsControl::KsProperty` on `Xear Surround Headphone` node)
 - **10-Band Equalizer** (`30 Hz..16 kHz`, `-20..+20 dB`) with live EQ curve visualizer, 12 curated presets, and built-in **Default** + **CS2** competitive profiles in `%APPDATA%\ViperV380Control\config.json`
+- **Two-Way Windows Core Audio Sync** (`IAudioEndpointVolumeCallback` + `IMMNotificationClient`) — headset scroll wheel, Windows volume mixer, and external mic/speaker mute changes stay live-synced with the UI, header status badges, System Tray, and headset LEDs without echo loops
+- **Live Post-APO Microphone Monitor ("Listen to this microphone")** — native zero-dependency WASAPI shared-mode Capture -> Render monitor so you can hear your processed mic in real time (Magic Voice, LoL Voices, Mic Echo, ENC) without Admin privileges and with automatic stop on exit
 - **Xear Voice Clarity** (`0..6`, Noise Suppression `0..20 dB`) & **Xear Magic Voice** (`Monster`, `Cartoon`, `Male`, `Female`)
-- **Voces de LOL** — Dedicated tab with 12 LATAM-calibrated champion voice presets combining native zero-CPU C-Media Capture APO controls (`Magic Voice`, `Microphone Echo -12..+12 dB`, `ENC 8..20 dB`, and `Mic Gain`)
+- **LoL Voices (`Voces de LOL`)** — Dedicated tab with 12 calibrated champion voice presets combining native zero-CPU C-Media Capture APO controls (`Magic Voice`, `Microphone Echo -12..+12 dB`, `ENC 8..20 dB`, and `Mic Gain`)
+- **Bilingual UI (Español / English)** — Instant live language toggle in the header bar, System tab, and System Tray (persisted in `config.json`)
+- **Native USB HID RGB Lighting** (`MI_03`, `G,B,R` byte order, 4-packet `FF 02/03/04/01` sequence, Constant/Streaming/Breathing/Neon/Rhythm + status indicator sync)
+- **Physical Inline Button Sync** (full 16-byte Input Report `0x01`: Mic Mute `0x40`, 7.1 `0x04`, ENC `0x80`)
+- **Optional UAC-Elevated VoIP Capture APO Repair** (backs up original registry value before adding `COMMUNICATIONS`/`SPEECH`/`MEDIA` modes, with one-click Restore)
 
 ## Legal & Unofficial Disclaimer
 
 This is an independent, clean-room open-source utility developed through interoperability analysis. It does **not** redistribute any proprietary binaries, drivers, DLLs, firmware, or assets from Patriot Memory LLC, C-Media Electronics Inc., or Riot Games. All trademarks belong to their respective owners.
-- **Native USB HID RGB Lighting** (`MI_03`, `G,B,R` byte order, 4-packet `FF 02/03/04/01` sequence, Constant/Streaming/Breathing/Neon/Rhythm + status indicator sync)
-- **Physical Inline Button Sync** (full 16-byte Input Report `0x01`: Mic Mute `0x40`, 7.1 `0x04`, ENC `0x80`)
-- **Optional UAC-Elevated VoIP Capture APO Repair** (backs up original registry value before adding `COMMUNICATIONS`/`SPEECH`/`MEDIA` modes, with one-click Restore)
 
 ## Build, Test & Publish
 

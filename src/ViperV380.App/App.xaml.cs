@@ -108,6 +108,12 @@ public partial class App : System.Windows.Application
         Shutdown();
     }
 
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        _coordinator?.SaveNow();
+        base.OnSessionEnding(e);
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
         _signalCts?.Cancel();

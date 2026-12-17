@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using ViperV380.Core.Localization;
 using Brush = System.Windows.Media.Brush;
 using Button = System.Windows.Controls.Button;
 using Orientation = System.Windows.Controls.Orientation;
@@ -16,7 +17,8 @@ internal static class PromptDialog
             Title = title,
             Owner = owner,
             Width = 400,
-            Height = 185,
+            MinHeight = 165,
+            SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             ResizeMode = ResizeMode.NoResize,
             Background = (Brush)System.Windows.Application.Current.Resources["BgPanelBrush"],
@@ -48,7 +50,7 @@ internal static class PromptDialog
 
         var cancelBtn = new Button
         {
-            Content = "Cancelar",
+            Content = AppStrings.T("DialogCancel"),
             Style = (Style)System.Windows.Application.Current.Resources["ModernButton"],
             IsCancel = true,
             Margin = new Thickness(0, 0, 8, 0),
@@ -57,7 +59,7 @@ internal static class PromptDialog
 
         var okBtn = new Button
         {
-            Content = "Guardar",
+            Content = AppStrings.T("DialogSave"),
             Style = (Style)System.Windows.Application.Current.Resources["AccentButton"],
             IsDefault = true,
             Width = 92

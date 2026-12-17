@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Windows.Forms;
+using ViperV380.Core.Localization;
 using ViperV380.Core.Models;
 using ViperV380.Core.Services;
 
@@ -53,7 +54,7 @@ internal sealed class TrayController : IDisposable
         }
 
         var conn = _coordinator.Connection;
-        var profile = _coordinator.ActiveProfile;
+        var profile = _coordinator.GetActiveProfileSnapshot();
         bool connected = conn.RenderConnected || conn.HidConnected;
 
         Icon nextIcon = TrayIconFactory.CreateStatusIcon(connected, profile.Microphone.Muted);
@@ -61,10 +62,19 @@ internal sealed class TrayController : IDisposable
         _currentIcon?.Dispose();
         _currentIcon = nextIcon;
 
-        string status = connected ? $"Viper V380 • {profile.Name}" : "Viper V380 • Desconectado";
-        if (profile.Microphone.Muted)
+        string lang = _coordinator.Language;
+        string status = connected ? $"Viper V380 • {profile.Name}" : AppStrings.Get(lang, "TrayDisconnected");
+        if (profile.Speaker.Muted && profile.Microphone.Muted)
         {
-            status += " (Mic silenciado)";
+            status += " " + AppStrings.Get(lang, "TrayBothMuted");
+        }
+        else if (profile.Microphone.Muted)
+        {
+            status += " " + AppStrings.Get(lang, "TrayMicMuted");
+        }
+        else if (profile.Speaker.Muted)
+        {
+            status += " " + AppStrings.Get(lang, "TrayAudioMuted");
         }
 
         _notifyIcon.Text = status.Length > 63 ? status[..63] : status;
@@ -78,18 +88,18 @@ internal sealed class TrayController : IDisposable
         }
         _menu.Items.Clear();
 
-        var profile = _coordinator.ActiveProfile;
+        string lang = _coordinator.Language;
+        var profile = _coordinator.GetActiveProfileSnapshot();
 
-        var openItem = new ToolStripMenuItem("Abrir Viper V380 Control") { Font = _boldMenuFont };
+        var openItem = new ToolStripMenuItem(AppStrings.Get(lang, "TrayOpen")) { Font = _boldMenuFont };
         openItem.Click += (_, _) => _openWindowAction();
         _menu.Items.Add(openItem);
         _menu.Items.Add(new ToolStripSeparator());
 
         // Profiles submenu
-        var profilesRoot = new ToolStripMenuItem($"Perfil: {profile.Name}");
-        foreach (var p in _coordinator.Config.Profiles)
+        var profilesRoot = new ToolStripMenuItem($"{AppStrings.Get(lang, "TrayProfilePrefix")} {profile.Name}");
+        foreach (string targetName in _coordinator.GetProfileNames())
         {
-            string targetName = p.Name;
             var item = new ToolStripMenuItem(targetName)
             {
                 Checked = string.Equals(targetName, profile.Name, StringComparison.OrdinalIgnoreCase)
@@ -100,46 +110,50 @@ internal sealed class TrayController : IDisposable
         _menu.Items.Add(profilesRoot);
         _menu.Items.Add(new ToolStripSeparator());
 
-        AddToggle("Sonido Envolvente 7.1", profile.Speaker.VirtualSurround71, () =>
-            _coordinator.UpdateVirtualSurround71(!_coordinator.ActiveProfile.Speaker.VirtualSurround71));
+        AddToggle(AppStrings.Get(lang, "TrayMuteAudio"), profile.Speaker.Muted, () =>
+        {
+            var spk = _coordinator.GetActiveProfileSnapshot().Speaker;
+            _coordinator.UpdateSpeakerVolume(spk.MasterVolume, spk.LeftVolume, spk.RightVolume, spk.LinkChannels, !spk.Muted);
+        });
 
-        AddToggle("Ecualizador (10 bandas)", profile.Equalizer.Enabled, () =>
-            _coordinator.UpdateEqualizer(
-                !_coordinator.ActiveProfile.Equalizer.Enabled,
-                _coordinator.ActiveProfile.Equalizer.BandsDb,
-                _coordinator.ActiveProfile.Equalizer.PresetName));
+        AddToggle(AppStrings.Get(lang, "TrayMuteMic"), profile.Microphone.Muted, () =>
+        {
+            var mic = _coordinator.GetActiveProfileSnapshot().Microphone;
+            _coordinator.UpdateMicrophoneVolume(mic.Volume, !mic.Muted);
+        });
 
-        AddToggle("Silenciar micrófono", profile.Microphone.Muted, () =>
-            _coordinator.UpdateMicrophoneVolume(_coordinator.ActiveProfile.Microphone.Volume, !_coordinator.ActiveProfile.Microphone.Muted));
+        AddToggle(AppStrings.Get(lang, "TrayListenMic"), _coordinator.IsMicMonitorActive, () =>
+            _coordinator.SetMicMonitorEnabled(!_coordinator.IsMicMonitorActive));
 
-        AddToggle("Cancelación de ruido ENC", profile.Microphone.EncEnabled, () =>
+        AddToggle(AppStrings.Get(lang, "TraySurround71"), profile.Speaker.VirtualSurround71, () =>
+            _coordinator.UpdateVirtualSurround71(!_coordinator.GetActiveProfileSnapshot().Speaker.VirtualSurround71));
+
+        AddToggle(AppStrings.Get(lang, "TrayEq"), profile.Equalizer.Enabled, () =>
+        {
+            var eq = _coordinator.GetActiveProfileSnapshot().Equalizer;
+            _coordinator.UpdateEqualizer(!eq.Enabled, eq.BandsDb, eq.PresetName);
+        });
+
+        AddToggle(AppStrings.Get(lang, "TrayEnc"), profile.Microphone.EncEnabled, () =>
             _coordinator.UpdateMicrophoneEffects(m => m.EncEnabled = !m.EncEnabled));
 
-        AddToggle($"Voz Mágica ({FormatMagicMode(profile.Microphone.MagicVoiceMode)})", profile.Microphone.MagicVoiceEnabled, () =>
+        AddToggle($"{AppStrings.Get(lang, "TrayMagicVoice")} ({AppStrings.FormatMagicMode(lang, profile.Microphone.MagicVoiceMode)})", profile.Microphone.MagicVoiceEnabled, () =>
             _coordinator.UpdateMicrophoneEffects(m => m.MagicVoiceEnabled = !m.MagicVoiceEnabled));
 
-        AddToggle("Iluminación RGB", profile.Lighting.Enabled, () =>
+        AddToggle(AppStrings.Get(lang, "TrayRgb"), profile.Lighting.Enabled, () =>
             _coordinator.UpdateLighting(l => l.Enabled = !l.Enabled));
 
         _menu.Items.Add(new ToolStripSeparator());
 
-        var reapplyItem = new ToolStripMenuItem("Reaplicar perfil activo");
-        reapplyItem.Click += (_, _) => _coordinator.ApplyActiveProfileToHardware("Reaplicación manual desde bandeja");
+        var reapplyItem = new ToolStripMenuItem(AppStrings.Get(lang, "TrayReapply"));
+        reapplyItem.Click += (_, _) => _coordinator.ApplyActiveProfileToHardware(
+            lang == "en" ? "Manual reapply from tray" : "Reaplicación manual desde bandeja");
         _menu.Items.Add(reapplyItem);
 
-        var exitItem = new ToolStripMenuItem("Salir");
+        var exitItem = new ToolStripMenuItem(AppStrings.Get(lang, "TrayExit"));
         exitItem.Click += (_, _) => _exitAction();
         _menu.Items.Add(exitItem);
     }
-
-    private static string FormatMagicMode(MagicVoiceMode mode) => mode switch
-    {
-        MagicVoiceMode.Monster => "Monstruo",
-        MagicVoiceMode.Cartoon => "Caricatura",
-        MagicVoiceMode.Male => "Masculina",
-        MagicVoiceMode.Female => "Femenina",
-        _ => "Monstruo"
-    };
 
     private void AddToggle(string label, bool isChecked, Action toggle)
     {
