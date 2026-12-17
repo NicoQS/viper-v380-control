@@ -1,0 +1,706 @@
+<Window x:Class="ViperV380.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Viper V380 Control"
+        Width="1120" Height="780" MinWidth="960" MinHeight="660"
+        Background="{StaticResource BgDeepBrush}"
+        WindowStartupLocation="CenterScreen">
+
+  <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="62"/>
+      <RowDefinition Height="*"/>
+    </Grid.RowDefinitions>
+
+    <!-- Barra Superior -->
+    <Border Grid.Row="0" Background="{StaticResource BgPanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="18,0">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <Border Width="30" Height="30" CornerRadius="15" Background="{StaticResource AccentBrush}" Margin="0,0,10,0">
+            <TextBlock Text="V" FontSize="16" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="VIPER V380 CONTROL" FontSize="14" FontWeight="Bold"/>
+            <TextBlock Text="Consola Nativa Xear DSP e Iluminación HID" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}"/>
+          </StackPanel>
+
+          <StackPanel Orientation="Horizontal" Margin="18,0,0,0" VerticalAlignment="Center">
+            <Border x:Name="BadgeAudio" CornerRadius="5" Padding="8,3" Margin="0,0,6,0" Background="#1E293B">
+              <TextBlock x:Name="BadgeAudioText" Text="AUDIO" FontSize="10" FontWeight="SemiBold"/>
+            </Border>
+            <Border x:Name="BadgeMic" CornerRadius="5" Padding="8,3" Margin="0,0,6,0" Background="#1E293B">
+              <TextBlock x:Name="BadgeMicText" Text="MIC" FontSize="10" FontWeight="SemiBold"/>
+            </Border>
+            <Border x:Name="BadgeHid" CornerRadius="5" Padding="8,3" Margin="0,0,6,0" Background="#1E293B">
+              <TextBlock x:Name="BadgeHidText" Text="LED HID" FontSize="10" FontWeight="SemiBold"/>
+            </Border>
+            <Button x:Name="BadgeVoipBtn" Content="APO VoIP" Padding="9,3" FontSize="10" FontWeight="Bold"
+                    Style="{StaticResource ModernButton}" Click="OnQuickJumpSystemClick"/>
+          </StackPanel>
+        </StackPanel>
+
+        <!-- Selector de Perfiles -->
+        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+          <StackPanel x:Name="QuickProfilePillsHost" Orientation="Horizontal" Margin="0,0,8,0"/>
+          <ComboBox x:Name="ProfileCombo" Width="135" VerticalAlignment="Center" SelectionChanged="OnProfileSelectionChanged"/>
+          <Button Content="+ Nuevo" Margin="6,0,0,0" Style="{StaticResource ModernButton}" Click="OnNewProfileClick"/>
+          <Button Content="Renombrar" Margin="5,0,0,0" Style="{StaticResource ModernButton}" Click="OnRenameProfileClick"/>
+          <Button Content="Eliminar" Margin="5,0,0,0" Style="{StaticResource ModernButton}" Click="OnDeleteProfileClick"/>
+          <Button Content="Restablecer" Margin="5,0,0,0" Style="{StaticResource ModernButton}" Click="OnResetProfileClick"/>
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- Cuerpo Principal -->
+    <Grid Grid.Row="1">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="205"/>
+        <ColumnDefinition Width="*"/>
+      </Grid.ColumnDefinitions>
+
+      <!-- Barra Lateral -->
+      <Border Grid.Column="0" Background="{StaticResource BgPanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,1,0" Padding="12,16">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Top">
+            <TextBlock Text="SECCIONES" FontSize="10" FontWeight="Bold" Foreground="#64748B" Margin="10,0,0,8"/>
+            <RadioButton x:Name="NavAudio" Content="Audio y EQ 7.1" Style="{StaticResource NavTabRadio}" IsChecked="True" Checked="OnNavTabChanged"/>
+            <RadioButton x:Name="NavMic" Content="Micrófono y Voz" Style="{StaticResource NavTabRadio}" Checked="OnNavTabChanged"/>
+            <RadioButton x:Name="NavLolVoices" Content="Voces de LOL" Style="{StaticResource NavTabRadio}" Checked="OnNavTabChanged"/>
+            <RadioButton x:Name="NavRgb" Content="Iluminación RGB" Style="{StaticResource NavTabRadio}" Checked="OnNavTabChanged"/>
+            <RadioButton x:Name="NavSystem" Content="Sistema y Diagnóstico" Style="{StaticResource NavTabRadio}" Checked="OnNavTabChanged"/>
+          </StackPanel>
+
+          <StackPanel DockPanel.Dock="Bottom" VerticalAlignment="Bottom">
+            <Border Background="{StaticResource BgCardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12">
+              <StackPanel>
+                <TextBlock Text="ACCIONES RÁPIDAS" FontSize="10" FontWeight="Bold" Foreground="#64748B" Margin="0,0,0,8"/>
+                <Button Content="Reaplicar perfil" Style="{StaticResource AccentButton}" Margin="0,0,0,6" Click="OnReapplyNowClick"/>
+                <Button Content="Ocultar en bandeja" Style="{StaticResource ModernButton}" Click="OnHideToTrayClick"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </DockPanel>
+      </Border>
+
+      <!-- Área de Contenido -->
+      <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" Padding="22,20">
+        <Grid>
+
+          <!-- ==================== PANEL 1: AUDIO Y EQ 7.1 ==================== -->
+          <StackPanel x:Name="PanelAudio" Visibility="Visible">
+
+            <!-- Volumen Maestro y 7.1 -->
+            <Grid Margin="0,0,0,14">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="2*"/>
+                <ColumnDefinition Width="14"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+
+              <Border Grid.Column="0" Style="{StaticResource CardBorder}">
+                <StackPanel>
+                  <DockPanel Margin="0,0,0,4">
+                    <TextBlock Text="Salida Maestra y Medidor Estéreo" Style="{StaticResource SectionTitle}" DockPanel.Dock="Left"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                      <CheckBox x:Name="LinkChannelsCheck" Content="Vincular L/R" Style="{StaticResource ToggleSwitch}" Margin="0,0,16,0" Click="OnSpeakerVolumeControlChanged"/>
+                      <CheckBox x:Name="SpeakerMuteCheck" Content="Silenciar" Style="{StaticResource ToggleSwitch}" Click="OnSpeakerVolumeControlChanged"/>
+                    </StackPanel>
+                  </DockPanel>
+                  <TextBlock Text="Controla el volumen real de Windows de tus Viper V380 (el mismo de la barra de tareas), balance L/R y señal en vivo."
+                             Style="{StaticResource MutedLabel}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+
+                  <Grid Margin="0,0,0,6">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="68"/>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="46"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="Maestro" VerticalAlignment="Center" Style="{StaticResource MutedLabel}"/>
+                    <Slider x:Name="MasterVolSlider" Grid.Column="1" Minimum="0" Maximum="100" ValueChanged="OnMasterVolumeSliderChanged"/>
+                    <TextBlock x:Name="MasterVolLabel" Grid.Column="2" Text="78%" HorizontalAlignment="Right" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                  </Grid>
+
+                  <Grid x:Name="SplitChannelsGrid" Visibility="Collapsed" Margin="0,4,0,6">
+                    <Grid.RowDefinitions>
+                      <RowDefinition Height="Auto"/>
+                      <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Grid Grid.Row="0" Margin="0,0,0,4">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="68"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="46"/>
+                      </Grid.ColumnDefinitions>
+                      <TextBlock Text="Izquierdo" VerticalAlignment="Center" Style="{StaticResource MutedLabel}"/>
+                      <Slider x:Name="LeftVolSlider" Grid.Column="1" Minimum="0" Maximum="100" ValueChanged="OnChannelVolumeSliderChanged"/>
+                      <TextBlock x:Name="LeftVolLabel" Grid.Column="2" Text="78%" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                    </Grid>
+                    <Grid Grid.Row="1">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="68"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="46"/>
+                      </Grid.ColumnDefinitions>
+                      <TextBlock Text="Derecho" VerticalAlignment="Center" Style="{StaticResource MutedLabel}"/>
+                      <Slider x:Name="RightVolSlider" Grid.Column="1" Minimum="0" Maximum="100" ValueChanged="OnChannelVolumeSliderChanged"/>
+                      <TextBlock x:Name="RightVolLabel" Grid.Column="2" Text="78%" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                    </Grid>
+                  </Grid>
+
+                  <!-- Medidores Estéreo -->
+                  <Grid Margin="0,10,0,0">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="22"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                      <RowDefinition Height="11"/>
+                      <RowDefinition Height="5"/>
+                      <RowDefinition Height="11"/>
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Grid.Column="0" Text="L" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                    <ProgressBar x:Name="MeterSpeakerL" Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="100" Height="7" Background="#0A0D13" Foreground="{StaticResource VuMeterGradient}"/>
+                    <TextBlock Grid.Row="2" Grid.Column="0" Text="R" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                    <ProgressBar x:Name="MeterSpeakerR" Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="100" Height="7" Background="#0A0D13" Foreground="{StaticResource VuMeterGradient}"/>
+                  </Grid>
+                </StackPanel>
+              </Border>
+
+              <!-- Sonido Envolvente 7.1 -->
+              <Border Grid.Column="2" Style="{StaticResource CardBorder}">
+                <StackPanel VerticalAlignment="Center">
+                  <TextBlock Text="Sonido Envolvente 7.1" Style="{StaticResource SectionTitle}" Margin="0,0,0,5"/>
+                  <TextBlock Text="Virtualización de 8 canales por hardware C-Media. Para CS2 se recomienda dejarlo desactivado y usar el HRTF estéreo del juego."
+                             TextWrapping="Wrap" Style="{StaticResource MutedLabel}" Margin="0,0,0,14"/>
+                  <CheckBox x:Name="Surround71Check" Content="Activar Surround 7.1" Style="{StaticResource ToggleSwitch}" Click="OnSurround71Changed"/>
+                </StackPanel>
+              </Border>
+            </Grid>
+
+            <!-- Ecualizador Gráfico de 10 Bandas con Curva en Vivo -->
+            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,16">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,12">
+                  <StackPanel Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
+                    <TextBlock Text="Ecualizador Gráfico de 10 Bandas" Style="{StaticResource SectionTitle}" VerticalAlignment="Center" Margin="0,0,14,0"/>
+                    <CheckBox x:Name="EqEnableCheck" Content="Activo" Style="{StaticResource ToggleSwitch}" Click="OnEqEnableChanged"/>
+                  </StackPanel>
+                  <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <TextBlock Text="Preajuste:" VerticalAlignment="Center" Style="{StaticResource MutedLabel}" Margin="0,0,8,0"/>
+                    <ComboBox x:Name="EqPresetCombo" Width="195" SelectionChanged="OnEqPresetChanged"/>
+                    <Button Content="Plano (0 dB)" Margin="8,0,0,0" Style="{StaticResource ModernButton}" Click="OnEqFlatClick"/>
+                  </StackPanel>
+                </DockPanel>
+
+                <!-- Curva EQ en tiempo real -->
+                <Border Background="#0C1018" BorderBrush="#232B3D" BorderThickness="1" CornerRadius="8" Height="76" Margin="0,0,0,12" Padding="6,4">
+                  <Grid>
+                    <Canvas x:Name="EqCurveCanvas" SizeChanged="OnEqCurveCanvasSizeChanged" ClipToBounds="True">
+                      <Line x:Name="EqZeroLine" Stroke="#2A344B" StrokeThickness="1" StrokeDashArray="4 3"/>
+                      <Polygon x:Name="EqCurveFill" Fill="#24E51937"/>
+                      <Polyline x:Name="EqCurveLine" Stroke="#E51937" StrokeThickness="2.2" StrokeLineJoin="Round"/>
+                    </Canvas>
+                    <TextBlock Text="+20 dB" FontSize="9" Foreground="#475569" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="4,0,0,0"/>
+                    <TextBlock Text="0 dB" FontSize="9" Foreground="#475569" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                    <TextBlock Text="-20 dB" FontSize="9" Foreground="#475569" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="4,0,0,0"/>
+                  </Grid>
+                </Border>
+
+                <UniformGrid x:Name="EqBandsHost" Columns="10" Height="185"/>
+              </StackPanel>
+            </Border>
+
+            <!-- Suite Xear Pro DSP Desbloqueada -->
+            <StackPanel Orientation="Horizontal" Margin="2,2,0,10">
+              <TextBlock Text="Suite Xear Pro DSP" FontSize="15" FontWeight="Bold" Margin="0,0,10,0"/>
+              <Border Style="{StaticResource UnlockedBadge}">
+                <TextBlock Text="MOTORES OCULTOS DEL DRIVER DESBLOQUEADOS (0x003E1084)" FontSize="10" FontWeight="Bold" Foreground="{StaticResource AccentBrush}"/>
+              </Border>
+            </StackPanel>
+
+            <UniformGrid Columns="2" Margin="-7,0,-7,0">
+              <!-- Xear Dynamic Bass -->
+              <Border Style="{StaticResource CardBorder}" Margin="7">
+                <StackPanel>
+                  <DockPanel Margin="0,0,0,6">
+                    <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
+                      <TextBlock Text="Xear Dynamic Bass" Style="{StaticResource SectionTitle}" Margin="0,0,8,0"/>
+                      <Border Style="{StaticResource UnlockedBadge}"><TextBlock Text="DESBLOQUEADO" FontSize="9" FontWeight="Bold" Foreground="{StaticResource AccentBrush}"/></Border>
+                    </StackPanel>
+                    <CheckBox x:Name="DynBassCheck" Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Click="OnXearRenderChanged"/>
+                  </DockPanel>
+                  <TextBlock Text="Extensión psicoacústica de subgraves para los drivers de 53 mm." Style="{StaticResource MutedLabel}" Margin="0,0,0,10"/>
+
+                  <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="92"/><ColumnDefinition Width="*"/><ColumnDefinition Width="52"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Nivel graves" Style="{StaticResource MutedLabel}" VerticalAlignment="Center"/>
+                    <Slider x:Name="DynBassLevelSlider" Grid.Column="1" Minimum="0" Maximum="10" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnXearRenderSliderChanged"/>
+                    <TextBlock x:Name="DynBassLevelLabel" Grid.Column="2" Text="4 / 10" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                  </Grid>
+
+                  <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="92"/><ColumnDefinition Width="*"/><ColumnDefinition Width="52"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Frec. corte" Style="{StaticResource MutedLabel}" VerticalAlignment="Center"/>
+                    <Slider x:Name="DynBassCutoffSlider" Grid.Column="1" Minimum="100" Maximum="400" IsSnapToTickEnabled="True" TickFrequency="50" ValueChanged="OnXearRenderSliderChanged"/>
+                    <TextBlock x:Name="DynBassCutoffLabel" Grid.Column="2" Text="150 Hz" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                  </Grid>
+
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="92"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Modo salida" Style="{StaticResource MutedLabel}" VerticalAlignment="Center"/>
+                    <UniformGrid Grid.Column="1" Columns="2" Margin="-3,0,-3,0">
+                      <RadioButton x:Name="DynBassHeadphoneRadio" GroupName="DynBassMode" Content="Auriculares" Style="{StaticResource CompactChipRadio}" Margin="3,0" Checked="OnXearRenderChanged"/>
+                      <RadioButton x:Name="DynBassSpeakerRadio" GroupName="DynBassMode" Content="Altavoces" Style="{StaticResource CompactChipRadio}" Margin="3,0" Checked="OnXearRenderChanged"/>
+                    </UniformGrid>
+                  </Grid>
+                </StackPanel>
+              </Border>
+
+              <!-- Xear Surround Max -->
+              <Border Style="{StaticResource CardBorder}" Margin="7">
+                <StackPanel>
+                  <DockPanel Margin="0,0,0,6">
+                    <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
+                      <TextBlock Text="Xear Surround Max" Style="{StaticResource SectionTitle}" Margin="0,0,8,0"/>
+                      <Border Style="{StaticResource UnlockedBadge}"><TextBlock Text="DESBLOQUEADO" FontSize="9" FontWeight="Bold" Foreground="{StaticResource AccentBrush}"/></Border>
+                    </StackPanel>
+                    <CheckBox x:Name="SurrMaxCheck" Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Click="OnXearRenderChanged"/>
+                  </DockPanel>
+                  <TextBlock Text="Expande el escenario estéreo con acústica virtual de sala (ideal para cine y juegos single-player)." Style="{StaticResource MutedLabel}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+
+                  <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="92"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Tamaño sala" Style="{StaticResource MutedLabel}" VerticalAlignment="Center"/>
+                    <UniformGrid Grid.Column="1" Columns="3" Margin="-3,0,-3,0">
+                      <RadioButton x:Name="SurrRoomSmallRadio" GroupName="SurrRoom" Content="Pequeña" Style="{StaticResource CompactChipRadio}" Margin="3,0" Checked="OnXearRenderChanged"/>
+                      <RadioButton x:Name="SurrRoomMedRadio" GroupName="SurrRoom" Content="Mediana" Style="{StaticResource CompactChipRadio}" Margin="3,0" Checked="OnXearRenderChanged"/>
+                      <RadioButton x:Name="SurrRoomLargeRadio" GroupName="SurrRoom" Content="Grande" Style="{StaticResource CompactChipRadio}" Margin="3,0" Checked="OnXearRenderChanged"/>
+                    </UniformGrid>
+                  </Grid>
+
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="92"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Contenido" Style="{StaticResource MutedLabel}" VerticalAlignment="Center"/>
+                    <UniformGrid Grid.Column="1" Columns="2" Margin="-3,0,-3,0">
+                      <RadioButton x:Name="SurrModeMusicRadio" GroupName="SurrMode" Content="Música / Juegos" Style="{StaticResource CompactChipRadio}" Margin="3,0" Checked="OnXearRenderChanged"/>
+                      <RadioButton x:Name="SurrModeMovieRadio" GroupName="SurrMode" Content="Cine" Style="{StaticResource CompactChipRadio}" Margin="3,0" Checked="OnXearRenderChanged"/>
+                    </UniformGrid>
+                  </Grid>
+                </StackPanel>
+              </Border>
+
+              <!-- Xear Audio Brilliant -->
+              <Border Style="{StaticResource CardBorder}" Margin="7">
+                <StackPanel>
+                  <DockPanel Margin="0,0,0,6">
+                    <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
+                      <TextBlock Text="Xear Audio Brilliant" Style="{StaticResource SectionTitle}" Margin="0,0,8,0"/>
+                      <Border Style="{StaticResource UnlockedBadge}"><TextBlock Text="DESBLOQUEADO" FontSize="9" FontWeight="Bold" Foreground="{StaticResource AccentBrush}"/></Border>
+                    </StackPanel>
+                    <CheckBox x:Name="AudioBrilliantCheck" Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Click="OnXearRenderChanged"/>
+                  </DockPanel>
+                  <TextBlock Text="Restaura nitidez en altas frecuencias, transitorios de pasos y detalle en audio comprimido." Style="{StaticResource MutedLabel}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="92"/><ColumnDefinition Width="*"/><ColumnDefinition Width="52"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Nivel detalle" Style="{StaticResource MutedLabel}" VerticalAlignment="Center"/>
+                    <Slider x:Name="AudioBrilliantSlider" Grid.Column="1" Minimum="0" Maximum="6" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnXearRenderSliderChanged"/>
+                    <TextBlock x:Name="AudioBrilliantLabel" Grid.Column="2" Text="2 / 6" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                  </Grid>
+                </StackPanel>
+              </Border>
+
+              <!-- Xear Smart Volume -->
+              <Border Style="{StaticResource CardBorder}" Margin="7">
+                <StackPanel>
+                  <DockPanel Margin="0,0,0,6">
+                    <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
+                      <TextBlock Text="Xear Smart Volume" Style="{StaticResource SectionTitle}" Margin="0,0,8,0"/>
+                      <Border Style="{StaticResource UnlockedBadge}"><TextBlock Text="DESBLOQUEADO" FontSize="9" FontWeight="Bold" Foreground="{StaticResource AccentBrush}"/></Border>
+                    </StackPanel>
+                    <CheckBox x:Name="SmartVolCheck" Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Click="OnXearRenderChanged"/>
+                  </DockPanel>
+                  <TextBlock Text="Normalizador dinámico en tiempo real para nivelar explosiones fuertes y diálogos bajos." Style="{StaticResource MutedLabel}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+
+                  <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="92"/><ColumnDefinition Width="*"/><ColumnDefinition Width="52"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Nivel" Style="{StaticResource MutedLabel}" VerticalAlignment="Center"/>
+                    <Slider x:Name="SmartVolLevelSlider" Grid.Column="1" Minimum="0" Maximum="100" ValueChanged="OnXearRenderSliderChanged"/>
+                    <TextBlock x:Name="SmartVolLevelLabel" Grid.Column="2" Text="45%" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                  </Grid>
+
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="92"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Referencia" Style="{StaticResource MutedLabel}" VerticalAlignment="Center"/>
+                    <UniformGrid Grid.Column="1" Columns="2" Margin="-3,0,-3,0">
+                      <RadioButton x:Name="SmartVolMusicRadio" GroupName="SmartVolMode" Content="Música" Style="{StaticResource CompactChipRadio}" Margin="3,0" Checked="OnXearRenderChanged"/>
+                      <RadioButton x:Name="SmartVolSpeechRadio" GroupName="SmartVolMode" Content="Voz" Style="{StaticResource CompactChipRadio}" Margin="3,0" Checked="OnXearRenderChanged"/>
+                    </UniformGrid>
+                  </Grid>
+                </StackPanel>
+              </Border>
+
+              <!-- Xear Voice Clarity -->
+              <Border Style="{StaticResource CardBorder}" Margin="7">
+                <StackPanel>
+                  <DockPanel Margin="0,0,0,6">
+                    <TextBlock Text="Xear Voice Clarity" Style="{StaticResource SectionTitle}" DockPanel.Dock="Left"/>
+                    <CheckBox x:Name="VoiceClarityCheck" Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Click="OnXearRenderChanged"/>
+                  </DockPanel>
+                  <TextBlock Text="Mejora la inteligibilidad de las voces entrantes (Discord / chat de equipo) y reduce siseo de fondo." Style="{StaticResource MutedLabel}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+
+                  <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="92"/><ColumnDefinition Width="*"/><ColumnDefinition Width="52"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Intensidad" Style="{StaticResource MutedLabel}" VerticalAlignment="Center"/>
+                    <Slider x:Name="VoiceClarityLevelSlider" Grid.Column="1" Minimum="0" Maximum="6" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnXearRenderSliderChanged"/>
+                    <TextBlock x:Name="VoiceClarityLevelLabel" Grid.Column="2" Text="3 / 6" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                  </Grid>
+
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="92"/><ColumnDefinition Width="*"/><ColumnDefinition Width="52"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Reducción" Style="{StaticResource MutedLabel}" VerticalAlignment="Center"/>
+                    <Slider x:Name="VoiceClarityNoiseSlider" Grid.Column="1" Minimum="0" Maximum="20" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnXearRenderSliderChanged"/>
+                    <TextBlock x:Name="VoiceClarityNoiseLabel" Grid.Column="2" Text="10 dB" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                  </Grid>
+                </StackPanel>
+              </Border>
+            </UniformGrid>
+          </StackPanel>
+
+          <!-- ==================== PANEL 2: MICRÓFONO Y VOZ ==================== -->
+          <StackPanel x:Name="PanelMic" Visibility="Collapsed">
+
+            <!-- Aviso APO VoIP -->
+            <Border x:Name="VoipWarningBanner" Background="#2B1F0E" BorderBrush="{StaticResource WarningBrush}" BorderThickness="1" CornerRadius="10" Padding="14" Margin="0,0,0,14" Visibility="Collapsed">
+              <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+                  <Button Content="Reparar APO VoIP (Admin)" Style="{StaticResource AccentButton}" Margin="0,0,8,0" Click="OnRepairCaptureApoClick"/>
+                  <Button Content="Reiniciar Audio (Admin)" Style="{StaticResource ModernButton}" Click="OnRestartAudioClick"/>
+                </StackPanel>
+                <StackPanel>
+                  <TextBlock Text="Bypass de APO en Discord / VoIP detectado" FontWeight="Bold" Foreground="#FBBF24" Margin="0,0,0,3"/>
+                  <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="#FDE68A"
+                             Text="El driver de fábrica solo registra modo DEFAULT en captura. Repara el APO VoIP, reinicia Audio de Windows y en Discord elige Subsistema de audio Estándar (o Legacy) sin Omitir procesamiento del sistema."/>
+                </StackPanel>
+              </DockPanel>
+            </Border>
+
+            <!-- Entrada de Micrófono y Retorno -->
+            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,10">
+                  <TextBlock Text="Entrada de Micrófono y Retorno en Vivo" Style="{StaticResource SectionTitle}" DockPanel.Dock="Left"/>
+                  <CheckBox x:Name="MicMuteCheck" Content="Silenciar micrófono" Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Click="OnMicVolumeControlChanged"/>
+                </DockPanel>
+
+                <Grid Margin="0,0,0,8">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="105"/><ColumnDefinition Width="*"/><ColumnDefinition Width="48"/></Grid.ColumnDefinitions>
+                  <TextBlock Text="Ganancia" Style="{StaticResource MutedLabel}" VerticalAlignment="Center"/>
+                  <Slider x:Name="MicVolSlider" Grid.Column="1" Minimum="0" Maximum="100" ValueChanged="OnMicVolumeSliderChanged"/>
+                  <TextBlock x:Name="MicVolLabel" Grid.Column="2" Text="85%" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                </Grid>
+
+                <Grid Margin="0,0,0,12">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="105"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <TextBlock Text="Nivel en vivo" Style="{StaticResource MutedLabel}" VerticalAlignment="Center"/>
+                  <ProgressBar x:Name="MeterMic" Grid.Column="1" Minimum="0" Maximum="100" Height="8" Background="#0A0D13" Foreground="{StaticResource MicMeterGradient}"/>
+                </Grid>
+
+                <Border x:Name="SidetoneRow" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0" Padding="0,10,0,0">
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="48"/></Grid.ColumnDefinitions>
+                    <CheckBox x:Name="SidetoneCheck" Content="Retorno por hardware (sin latencia)" Style="{StaticResource ToggleSwitch}" Margin="0,0,14,0" Click="OnSidetoneChanged"/>
+                    <Slider x:Name="SidetoneSlider" Grid.Column="1" Minimum="0" Maximum="100" ValueChanged="OnSidetoneSliderChanged"/>
+                    <TextBlock x:Name="SidetoneLabel" Grid.Column="2" Text="35%" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                  </Grid>
+                </Border>
+              </StackPanel>
+            </Border>
+
+            <!-- Xear Magic Voice + Combinaciones Estilo LoL -->
+            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,6">
+                  <TextBlock Text="Xear Magic Voice (Modulador de Voz)" Style="{StaticResource SectionTitle}" DockPanel.Dock="Left"/>
+                  <CheckBox x:Name="MagicVoiceCheck" Content="Activar modulador" Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Click="OnMicEffectsChanged"/>
+                </DockPanel>
+                <TextBlock Text="Motores nativos del chip C-Media CM6533 (sin consumo extra de CPU):" Style="{StaticResource MutedLabel}" Margin="0,0,0,10"/>
+
+                <UniformGrid Columns="4" Margin="-4,0,-4,14">
+                  <RadioButton x:Name="MagicMonsterRadio" GroupName="MagicMode" Content="Monstruo" Style="{StaticResource ModeChipRadio}" Margin="4" Checked="OnMicEffectsChanged"/>
+                  <RadioButton x:Name="MagicCartoonRadio" GroupName="MagicMode" Content="Caricatura" Style="{StaticResource ModeChipRadio}" Margin="4" Checked="OnMicEffectsChanged"/>
+                  <RadioButton x:Name="MagicMaleRadio" GroupName="MagicMode" Content="Masculina" Style="{StaticResource ModeChipRadio}" Margin="4" Checked="OnMicEffectsChanged"/>
+                  <RadioButton x:Name="MagicFemaleRadio" GroupName="MagicMode" Content="Femenina" Style="{StaticResource ModeChipRadio}" Margin="4" Checked="OnMicEffectsChanged"/>
+                </UniformGrid>
+
+                <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0" Padding="0,12,0,0">
+                  <DockPanel>
+                    <Button DockPanel.Dock="Right" Content="Abrir Voces de LOL →" Style="{StaticResource AccentButton}" VerticalAlignment="Center" Margin="12,0,0,0" Click="OnJumpLolVoicesClick"/>
+                    <StackPanel>
+                      <TextBlock Text="Preajustes calibrados estilo doblaje latino (LATAM)" FontSize="12.5" FontWeight="SemiBold"/>
+                      <TextBlock Text="Encuentra todos los campeones agrupados en la pestaña Voces de LOL (0% CPU/GPU)." Style="{StaticResource MutedLabel}" TextWrapping="Wrap"/>
+                    </StackPanel>
+                  </DockPanel>
+                </Border>
+              </StackPanel>
+            </Border>
+
+            <!-- ENC y Eco de Micrófono -->
+            <UniformGrid Columns="2" Margin="-7,0,-7,0">
+              <Border Style="{StaticResource CardBorder}" Margin="7">
+                <StackPanel>
+                  <DockPanel Margin="0,0,0,6">
+                    <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
+                      <TextBlock Text="Xear ENC" Style="{StaticResource SectionTitle}" Margin="0,0,8,0"/>
+                      <Border Style="{StaticResource UnlockedBadge}"><TextBlock Text="FUERZA DESBLOQUEADA" FontSize="9" FontWeight="Bold" Foreground="{StaticResource AccentBrush}"/></Border>
+                    </StackPanel>
+                    <CheckBox x:Name="EncEnableCheck" Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Click="OnMicEffectsChanged"/>
+                  </DockPanel>
+                  <TextBlock Text="Cancelación de ruido ambiental (teclado, ventiladores) con control fino de 8 a 20 dB." Style="{StaticResource MutedLabel}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+
+                  <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="95"/><ColumnDefinition Width="*"/><ColumnDefinition Width="48"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Intensidad" Style="{StaticResource MutedLabel}" VerticalAlignment="Center"/>
+                    <Slider x:Name="EncStrengthSlider" Grid.Column="1" Minimum="8" Maximum="20" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnMicEffectsSliderChanged"/>
+                    <TextBlock x:Name="EncStrengthLabel" Grid.Column="2" Text="14 dB" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                  </Grid>
+
+                  <CheckBox x:Name="EncSelfCalibCheck" Content="Autocalibración adaptativa de ambiente" Style="{StaticResource ToggleSwitch}" Click="OnMicEffectsChanged"/>
+                </StackPanel>
+              </Border>
+
+              <Border Style="{StaticResource CardBorder}" Margin="7">
+                <StackPanel>
+                  <DockPanel Margin="0,0,0,6">
+                    <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
+                      <TextBlock Text="Eco de Micrófono" Style="{StaticResource SectionTitle}" Margin="0,0,8,0"/>
+                      <Border Style="{StaticResource UnlockedBadge}"><TextBlock Text="DESBLOQUEADO" FontSize="9" FontWeight="Bold" Foreground="{StaticResource AccentBrush}"/></Border>
+                    </StackPanel>
+                    <CheckBox x:Name="MicEchoCheck" Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Click="OnMicEffectsChanged"/>
+                  </DockPanel>
+                  <TextBlock Text="Reverberación / eco vocal en tiempo real integrado en el APO de captura." Style="{StaticResource MutedLabel}" TextWrapping="Wrap" Margin="0,0,0,14"/>
+
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="95"/><ColumnDefinition Width="*"/><ColumnDefinition Width="48"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Profundidad" Style="{StaticResource MutedLabel}" VerticalAlignment="Center"/>
+                    <Slider x:Name="MicEchoSlider" Grid.Column="1" Minimum="-12" Maximum="12" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnMicEffectsSliderChanged"/>
+                    <TextBlock x:Name="MicEchoLabel" Grid.Column="2" Text="-6 dB" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                  </Grid>
+                </StackPanel>
+              </Border>
+            </UniformGrid>
+          </StackPanel>
+
+          <!-- ==================== PANEL 2B: VOCES DE LOL ==================== -->
+          <StackPanel x:Name="PanelLolVoices" Visibility="Collapsed">
+            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,6">
+                  <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
+                    <TextBlock Text="Voces de LOL (Doblaje Latino — Motor Nativo Xear)" Style="{StaticResource SectionTitle}" Margin="0,0,10,0"/>
+                    <Border Style="{StaticResource UnlockedBadge}">
+                      <TextBlock Text="0% CPU / 0% GPU • SIN INSTALACIONES" FontSize="9" FontWeight="Bold" Foreground="{StaticResource AccentBrush}"/>
+                    </Border>
+                  </StackPanel>
+                  <Button Content="Volver a Voz Natural" Style="{StaticResource ModernButton}" HorizontalAlignment="Right" Click="OnResetNaturalVoiceClick"/>
+                </DockPanel>
+
+                <TextBlock TextWrapping="Wrap" Style="{StaticResource MutedLabel}" Margin="0,0,0,14"
+                           Text="Cada campeón calibra los 4 controles reales del APO de captura del Viper V380 (Magic Voice, Eco de Micrófono en dB, ENC en dB y Ganancia) según el perfil vocal LATAM de Riot Games. Nota: el driver C-Media no dispone de EQ de graves/agudos en el micrófono (el EQ de 10 bandas aplica solo a la salida de audio)."/>
+
+                <WrapPanel x:Name="LolVoicePresetsHost" Margin="0,0,0,12"/>
+
+                <!-- Ficha de perfil vocal activo -->
+                <Border Background="#0E131D" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12">
+                  <StackPanel>
+                    <TextBlock x:Name="LolSelectedVoiceTitle" Text="Perfil activo: Voz Natural" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,3"/>
+                    <TextBlock x:Name="LolSelectedVoiceNote" Text="Selecciona un campeón para aplicar su calibración LATAM al instante." Style="{StaticResource MutedLabel}" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                    <TextBlock x:Name="LolSelectedVoiceParams" Text="Magic Voice: Apagado | Eco: Apagado | ENC: 14 dB | Ganancia Mic: 85%" FontFamily="Consolas" FontSize="11" Foreground="#93C5FD"/>
+                  </StackPanel>
+                </Border>
+              </StackPanel>
+            </Border>
+
+            <!-- Ajuste fino rápido del micrófono para Voces de LOL -->
+            <Border Style="{StaticResource CardBorder}">
+              <StackPanel>
+                <TextBlock Text="Ajuste Fino en Vivo" Style="{StaticResource SectionTitle}" Margin="0,0,0,10"/>
+                <UniformGrid Columns="3" Margin="-8,0,-8,0">
+                  <StackPanel Margin="8,0">
+                    <DockPanel Margin="0,0,0,6">
+                      <TextBlock Text="Eco de Micrófono" Style="{StaticResource MutedLabel}" DockPanel.Dock="Left" VerticalAlignment="Center"/>
+                      <CheckBox x:Name="LolEchoCheck" Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Click="OnLolFineTuneChanged"/>
+                    </DockPanel>
+                    <Grid>
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="48"/></Grid.ColumnDefinitions>
+                      <Slider x:Name="LolEchoSlider" Minimum="-12" Maximum="12" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnLolFineTuneSliderChanged"/>
+                      <TextBlock x:Name="LolEchoLabel" Grid.Column="1" Text="-6 dB" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                    </Grid>
+                  </StackPanel>
+
+                  <StackPanel Margin="8,0">
+                    <DockPanel Margin="0,0,0,6">
+                      <TextBlock Text="Compresión / ENC" Style="{StaticResource MutedLabel}" DockPanel.Dock="Left" VerticalAlignment="Center"/>
+                      <CheckBox x:Name="LolEncCheck" Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Click="OnLolFineTuneChanged"/>
+                    </DockPanel>
+                    <Grid>
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="48"/></Grid.ColumnDefinitions>
+                      <Slider x:Name="LolEncSlider" Minimum="8" Maximum="20" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnLolFineTuneSliderChanged"/>
+                      <TextBlock x:Name="LolEncLabel" Grid.Column="1" Text="14 dB" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                    </Grid>
+                  </StackPanel>
+
+                  <StackPanel Margin="8,0">
+                    <TextBlock Text="Ganancia de Micrófono" Style="{StaticResource MutedLabel}" Margin="0,0,0,11"/>
+                    <Grid>
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="48"/></Grid.ColumnDefinitions>
+                      <Slider x:Name="LolMicVolSlider" Minimum="0" Maximum="100" ValueChanged="OnLolMicVolSliderChanged"/>
+                      <TextBlock x:Name="LolMicVolLabel" Grid.Column="1" Text="85%" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                    </Grid>
+                  </StackPanel>
+                </UniformGrid>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+
+          <!-- ==================== PANEL 3: ILUMINACIÓN RGB ==================== -->
+          <StackPanel x:Name="PanelRgb" Visibility="Collapsed">
+            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="235"/>
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" Margin="0,0,20,0">
+                  <DockPanel Margin="0,0,0,12">
+                    <TextBlock Text="Iluminación RGB Nativa por USB HID" Style="{StaticResource SectionTitle}" DockPanel.Dock="Left"/>
+                    <CheckBox x:Name="LedPowerCheck" Content="Encender LEDs" Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Click="OnLightingControlChanged"/>
+                  </DockPanel>
+
+                  <TextBlock Text="Modo de animación" Style="{StaticResource MutedLabel}" Margin="0,0,0,6"/>
+                  <UniformGrid Columns="5" Margin="-4,0,-4,14">
+                    <RadioButton x:Name="LedConstantRadio" GroupName="LedMode" Content="Fijo" Style="{StaticResource ModeChipRadio}" Margin="4" Checked="OnLightingControlChanged"/>
+                    <RadioButton x:Name="LedStreamingRadio" GroupName="LedMode" Content="Flujo" Style="{StaticResource ModeChipRadio}" Margin="4" Checked="OnLightingControlChanged"/>
+                    <RadioButton x:Name="LedBreathingRadio" GroupName="LedMode" Content="Respiración" Style="{StaticResource ModeChipRadio}" Margin="4" Checked="OnLightingControlChanged"/>
+                    <RadioButton x:Name="LedNeonRadio" GroupName="LedMode" Content="Neón" Style="{StaticResource ModeChipRadio}" Margin="4" Checked="OnLightingControlChanged"/>
+                    <RadioButton x:Name="LedRhythmRadio" GroupName="LedMode" Content="Ritmo" Style="{StaticResource ModeChipRadio}" Margin="4" Checked="OnLightingControlChanged"/>
+                  </UniformGrid>
+
+                  <Grid Margin="0,0,0,6">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="84"/><ColumnDefinition Width="*"/><ColumnDefinition Width="46"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Rojo" Foreground="#F87171" VerticalAlignment="Center"/>
+                    <Slider x:Name="LedRedSlider" Grid.Column="1" Minimum="0" Maximum="255" ValueChanged="OnLightingSliderChanged"/>
+                    <TextBlock x:Name="LedRedLabel" Grid.Column="2" Text="229" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                  </Grid>
+                  <Grid Margin="0,0,0,6">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="84"/><ColumnDefinition Width="*"/><ColumnDefinition Width="46"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Verde" Foreground="#4ADE80" VerticalAlignment="Center"/>
+                    <Slider x:Name="LedGreenSlider" Grid.Column="1" Minimum="0" Maximum="255" ValueChanged="OnLightingSliderChanged"/>
+                    <TextBlock x:Name="LedGreenLabel" Grid.Column="2" Text="25" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                  </Grid>
+                  <Grid Margin="0,0,0,12">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="84"/><ColumnDefinition Width="*"/><ColumnDefinition Width="46"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Azul" Foreground="#60A5FA" VerticalAlignment="Center"/>
+                    <Slider x:Name="LedBlueSlider" Grid.Column="1" Minimum="0" Maximum="255" ValueChanged="OnLightingSliderChanged"/>
+                    <TextBlock x:Name="LedBlueLabel" Grid.Column="2" Text="55" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                  </Grid>
+
+                  <Grid Margin="0,0,0,6">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="84"/><ColumnDefinition Width="*"/><ColumnDefinition Width="46"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Brillo" Style="{StaticResource MutedLabel}" VerticalAlignment="Center"/>
+                    <Slider x:Name="LedBrightnessSlider" Grid.Column="1" Minimum="0" Maximum="10" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnLightingSliderChanged"/>
+                    <TextBlock x:Name="LedBrightnessLabel" Grid.Column="2" Text="8 / 10" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                  </Grid>
+                  <Grid Margin="0,0,0,14">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="84"/><ColumnDefinition Width="*"/><ColumnDefinition Width="46"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Velocidad" Style="{StaticResource MutedLabel}" VerticalAlignment="Center"/>
+                    <Slider x:Name="LedSpeedSlider" Grid.Column="1" Minimum="0" Maximum="10" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnLightingSliderChanged"/>
+                    <TextBlock x:Name="LedSpeedLabel" Grid.Column="2" Text="5 / 10" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                  </Grid>
+
+                  <TextBlock Text="Colores rápidos" Style="{StaticResource MutedLabel}" Margin="0,0,0,6"/>
+                  <WrapPanel x:Name="ColorSwatchesHost"/>
+                </StackPanel>
+
+                <!-- Vista Previa -->
+                <Border Grid.Column="1" Background="{StaticResource BgPanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="14">
+                  <StackPanel VerticalAlignment="Center">
+                    <Border x:Name="LedPreviewBox" Height="140" CornerRadius="8" Background="#E51937" BorderBrush="#40FFFFFF" BorderThickness="1" Margin="0,0,0,12"/>
+                    <TextBlock x:Name="LedHexLabel" Text="#E51937" FontSize="17" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,0,0,4"/>
+                    <TextBlock x:Name="LedHardwareByteLabel" Text="HW G,B,R: 0x0D, 0x1D, 0x7E" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" HorizontalAlignment="Center" Margin="0,0,0,10"/>
+                    <TextBlock x:Name="LedStatusFlagsLabel" Text="Indicadores: VC=0 7.1=0 ENC=1 MV=0 Mic=ON" TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" TextAlignment="Center"/>
+                  </StackPanel>
+                </Border>
+              </Grid>
+            </Border>
+          </StackPanel>
+
+          <!-- ==================== PANEL 4: SISTEMA Y DIAGNÓSTICO ==================== -->
+          <StackPanel x:Name="PanelSystem" Visibility="Collapsed">
+
+            <UniformGrid Columns="2" Margin="-7,0,-7,8">
+              <!-- Inicio y Comportamiento -->
+              <Border Style="{StaticResource CardBorder}" Margin="7">
+                <StackPanel>
+                  <TextBlock Text="Inicio y Comportamiento" Style="{StaticResource SectionTitle}" Margin="0,0,0,12"/>
+                  <CheckBox x:Name="StartWithWindowsCheck" Content="Iniciar silenciosamente en la bandeja con Windows" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,10" Click="OnStartupToggleClick"/>
+                  <CheckBox x:Name="MinimizeToTrayCheck" Content="Ocultar en la bandeja al cerrar la ventana" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,10" Click="OnAppBehaviorToggleChanged"/>
+                  <CheckBox x:Name="AutoApplyConnectCheck" Content="Reaplicar perfil automáticamente al reconectar USB" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,10" Click="OnAppBehaviorToggleChanged"/>
+                  <CheckBox x:Name="SyncButtonsCheck" Content="Sincronizar botones físicos del cable (Mic / 7.1 / ENC)" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,14" Click="OnAppBehaviorToggleChanged"/>
+
+                  <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0" Padding="0,12,0,0">
+                    <StackPanel>
+                      <TextBlock x:Name="LegacyAutostartStatus" Text="Verificando inicio automático antiguo de Patriot..." Style="{StaticResource MutedLabel}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                      <Button x:Name="DisableLegacyBtn" Content="Desactivar ventana emergente vieja de Patriot" Style="{StaticResource ModernButton}" HorizontalAlignment="Left" Click="OnDisableLegacyAutostartClick"/>
+                    </StackPanel>
+                  </Border>
+                </StackPanel>
+              </Border>
+
+              <!-- Reparación APO VoIP y Motor de Audio -->
+              <Border Style="{StaticResource CardBorder}" Margin="7">
+                <StackPanel>
+                  <TextBlock Text="APO VoIP (Discord / Zoom / OBS) y Audio" Style="{StaticResource SectionTitle}" Margin="0,0,0,6"/>
+                  <TextBlock Text="Registra los modos COMMUNICATIONS, SPEECH y MEDIA en el APO de captura con copia de seguridad automática. En Discord usa Subsistema de audio Estándar o Legacy y desactiva Omitir procesamiento del sistema."
+                             Style="{StaticResource MutedLabel}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                  <TextBlock x:Name="VoipRepairStatusText" Text="Inspeccionando..." FontSize="12" TextWrapping="Wrap" Margin="0,0,0,12"/>
+
+                  <WrapPanel>
+                    <Button x:Name="RepairCaptureApoBtn" Content="Reparar APO VoIP (Admin)" Style="{StaticResource AccentButton}" Margin="0,0,8,8" Click="OnRepairCaptureApoClick"/>
+                    <Button x:Name="RestartAudioBtn" Content="Reiniciar Audio de Windows (Admin)" Style="{StaticResource ModernButton}" Margin="0,0,8,8" Click="OnRestartAudioClick"/>
+                    <Button x:Name="RestoreCaptureApoBtn" Content="Restaurar respaldo" Style="{StaticResource ModernButton}" Margin="0,0,0,8" Click="OnRestoreCaptureApoClick"/>
+                  </WrapPanel>
+                </StackPanel>
+              </Border>
+            </UniformGrid>
+
+            <!-- Telemetría y Registro -->
+            <Border Style="{StaticResource CardBorder}" Margin="0,6,0,0">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,10">
+                  <TextBlock Text="Diagnóstico de Hardware y Registro de Actividad" Style="{StaticResource SectionTitle}" DockPanel.Dock="Left"/>
+                  <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button Content="Abrir carpeta de config" Style="{StaticResource ModernButton}" Margin="0,0,8,0" Click="OnOpenConfigFolderClick"/>
+                    <Button Content="Actualizar hardware" Style="{StaticResource ModernButton}" Margin="0,0,8,0" Click="OnRefreshHardwareClick"/>
+                    <Button Content="Ejecutar prueba en vivo" Style="{StaticResource AccentButton}" Click="OnRunProbeClick"/>
+                  </StackPanel>
+                </DockPanel>
+
+                <TextBlock x:Name="TelemetryText" FontFamily="Consolas" FontSize="11.5" Foreground="#CBD5E1" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                <TextBox x:Name="ActivityLogBox" Height="160" IsReadOnly="True" VerticalScrollBarVisibility="Auto"
+                         FontFamily="Consolas" FontSize="11" Foreground="#94A3B8" Background="#090B10" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+
+        </Grid>
+      </ScrollViewer>
+    </Grid>
+  </Grid>
+</Window>

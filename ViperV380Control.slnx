@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ViperV380.App/ViperV380.App.csproj" />
+    <Project Path="src/ViperV380.Core/ViperV380.Core.csproj" />
+    <Project Path="src/ViperV380.Hardware/ViperV380.Hardware.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ViperV380.Tests/ViperV380.Tests.csproj" />
+  </Folder>
+</Solution>
